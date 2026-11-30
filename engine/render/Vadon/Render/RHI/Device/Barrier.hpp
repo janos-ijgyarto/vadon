@@ -3,6 +3,7 @@
 #include <Vadon/Render/RHI/Resource/Buffer.hpp>
 #include <Vadon/Render/RHI/Resource/Shader.hpp>
 #include <Vadon/Render/RHI/Resource/Texture.hpp>
+#include <Vadon/Utilities/Enum/EnumClassBitFlag.hpp>
 namespace Vadon::Render::RHI
 {
 	enum class AccessFlags
@@ -78,23 +79,33 @@ namespace Vadon::Render::RHI
         ShaderStage stages = ShaderStage::ALL;
     };
 
+    struct BufferAccessState
+    {
+        AccessStage stage;
+    };
+
 	struct BufferBarrier
 	{
 		BufferHandle buffer;
 		AccessStage before;
-		AccessStage after;
+        BufferAccessState state_after;
 	};
 
-	struct TextureBarrier
-	{
-        TextureHandle texture;
-        AccessLayoutStage before;
-        AccessLayoutStage after;
+    struct TextureAccessState
+    {
+        AccessLayoutStage stage;
         uint16_t mip_offset = 0;
         uint16_t mip_count = 0;
         uint16_t layer_offset = 0;
         uint16_t layer_count = 0;
         PlaneFlags planes = PlaneFlags::ALL;
+    };
+
+	struct TextureBarrier
+	{
+        TextureHandle texture;
+        AccessLayoutStage before;
+        TextureAccessState state_after;
 	};
 
 	struct BarrierDescription
@@ -103,4 +114,5 @@ namespace Vadon::Render::RHI
         std::span<TextureBarrier> textures;
 	};
 }
+VADON_ENABLE_BITWISE_OPERATORS(Vadon::Render::RHI::PlaneFlags);
 #endif

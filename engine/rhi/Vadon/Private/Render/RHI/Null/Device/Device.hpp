@@ -7,6 +7,7 @@ namespace Vadon::Private::Render::RHI::Null
 
 	using BarrierDescription = Vadon::Render::RHI::BarrierDescription;
 
+	using BufferAccessState = Vadon::Render::RHI::BufferAccessState;
 	using BufferDescription = Vadon::Render::RHI::BufferDescription;
 	using BufferHandle = Vadon::Render::RHI::BufferHandle;
 	using BufferOffset = Vadon::Render::RHI::BufferOffset;
@@ -33,12 +34,15 @@ namespace Vadon::Private::Render::RHI::Null
 	using StreamBufferDataDescription = Vadon::Render::RHI::StreamBufferDataDescription;
 	using StreamTextureDataDescription = Vadon::Render::RHI::StreamTextureDataDescription;
 
+	using TextureAccessState = Vadon::Render::RHI::TextureAccessState;
 	using TextureDescription = Vadon::Render::RHI::TextureDescription;
 	using TextureHandle = Vadon::Render::RHI::TextureHandle;
 
 	using WindowHandle = Vadon::Render::RHI::WindowHandle;
 	using WindowDescription = Vadon::Render::RHI::WindowDescription;
+	using WindowTexture = Vadon::Render::RHI::WindowTexture;
 
+	// TODO: make null API "functional" so we don't need to branch in any of the high-level logic
 	class Device : public Vadon::Render::RHI::Device
 	{
 	public:
@@ -47,6 +51,8 @@ namespace Vadon::Private::Render::RHI::Null
 		{ }
 
 		BufferHandle create_buffer(const BufferDescription& /*description*/) override { return BufferHandle(); }
+		BufferAccessState get_buffer_access_state(BufferHandle /*buffer_handle*/) const { return BufferAccessState{}; }
+		void set_buffer_access_state(BufferHandle /*buffer_handle*/, const BufferAccessState& /*access_state*/) override {}
 		void remove_buffer(BufferHandle /*buffer_handle*/) override {}
 
 		CommandAllocatorHandle create_command_allocator(QueueHandle /*queue_handle*/) override { return CommandAllocatorHandle(); }
@@ -78,6 +84,8 @@ namespace Vadon::Private::Render::RHI::Null
 		void remove_graphics_shader(GraphicsShaderHandle /*shader_handle*/) override {}
 
 		TextureHandle create_texture(const TextureDescription& /*description*/) override { return TextureHandle(); }
+		TextureAccessState get_texture_access_state(TextureHandle /*texture_handle*/) const override { return TextureAccessState{}; }
+		void set_texture_access_state(TextureHandle /*texture_handle*/, const TextureAccessState& /*access_state*/) override {}
 		void remove_texture(TextureHandle /*texture_handle*/) override {}
 
 		QueueHandle get_queue(QueueType /*type*/, uint32_t /*index*/) override { return QueueHandle(); }
@@ -85,8 +93,9 @@ namespace Vadon::Private::Render::RHI::Null
 		void queue_wait_idle(QueueHandle /*queue_handle*/) override {}
 
 		WindowHandle create_window(const WindowDescription& /*description*/) override { return WindowHandle(); }
-		TextureHandle get_window_next_texture(WindowHandle /*window_handle*/) override { return TextureHandle(); }
-		void present_window(WindowHandle /*window_handle*/) override {}
+		WindowTexture get_window_next_texture(WindowHandle /*window_handle*/, uint32_t /*frame_index*/) override { return WindowTexture(); }
+		void resize_window(WindowHandle /*window_handle*/, uint32_t /*width*/, uint32_t /*height*/) override {}
+		void present_window(WindowHandle /*window_handle*/, const WindowTexture& /*acquired_texture*/) override {}
 		void remove_window(WindowHandle /*window_handle*/) override {}
 
 		void wait_idle() override {}

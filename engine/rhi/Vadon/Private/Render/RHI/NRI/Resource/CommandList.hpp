@@ -12,6 +12,9 @@ namespace Vadon::Private::Render::RHI::NRI
 	using Viewport = Vadon::Render::RHI::Viewport;
 	using DrawDescription = Vadon::Render::RHI::DrawDescription;
 	using DrawIndexedDescription = Vadon::Render::RHI::DrawIndexedDescription;
+	using IndexType = Vadon::Render::RHI::IndexType;
+	using SetRootConstantsDescription = Vadon::Render::RHI::SetRootConstantsDescription;
+	using ClearTargetDescription = Vadon::Render::RHI::ClearTargetDescription;
 
 	class CommandList : public Vadon::Render::RHI::CommandList
 	{
@@ -30,8 +33,15 @@ namespace Vadon::Private::Render::RHI::NRI
 		void begin_rendering(const RenderPassDescription& pass_description) override;
 		void end_rendering() override;
 
-		void set_viewports(std::span<Viewport> viewports) override;
-		void set_scissors(std::span<Vadon::Math::RectangleInt> scissor_rectangles) override;
+		void clear_targets(std::span<ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles) override;
+
+		void set_graphics_shader(GraphicsShaderHandle shader_handle) override;
+		void set_root_constants(const SetRootConstantsDescription& description) override;
+
+		void set_index_buffer(BufferHandle buffer_handle, uint64_t offset, IndexType index_type) override;
+
+		void set_viewports(std::span<const Viewport> viewports) override;
+		void set_scissors(std::span<const Vadon::Render::ScissorRectangle> scissor_rectangles) override;
 
 		void barrier(const BarrierDescription& description) override;
 

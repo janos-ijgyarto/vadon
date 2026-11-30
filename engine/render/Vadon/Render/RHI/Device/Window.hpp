@@ -1,6 +1,7 @@
 #ifndef VADON_RENDER_RHI_DEVICE_WINDOW_HPP
 #define VADON_RENDER_RHI_DEVICE_WINDOW_HPP
 #include <Vadon/Render/RHI/Device/Queue.hpp>
+#include <Vadon/Render/RHI/Resource/Texture.hpp>
 namespace Vadon::Render::RHI
 {
 	enum class WindowFormat
@@ -23,6 +24,13 @@ namespace Vadon::Render::RHI
 		WindowFormat format = WindowFormat::DEFAULT;
 		bool vsync = false;
 		bool allow_tearing = false;
+	};
+
+	struct WindowTexture
+	{
+		FenceHandle acquire_semaphore;
+		FenceHandle release_semaphore;
+		TextureHandle texture;
 	};
 
 	VADON_DECLARE_TYPED_POOL_HANDLE(Window, WindowHandle);

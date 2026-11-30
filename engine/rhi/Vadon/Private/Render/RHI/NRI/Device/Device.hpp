@@ -18,6 +18,7 @@ namespace Vadon::Private::Render::RHI::NRI
 	using BufferDescription = Vadon::Render::RHI::BufferDescription;
 	using BufferHandle = Vadon::Render::RHI::BufferHandle;
 	using BufferOffset = Vadon::Render::RHI::BufferOffset;
+	using BufferAccessState = Vadon::Render::RHI::BufferAccessState;
 
 	using CommandAllocatorHandle = Vadon::Render::RHI::CommandAllocatorHandle;
 	using CommandListHandle = Vadon::Render::RHI::CommandListHandle;
@@ -42,10 +43,12 @@ namespace Vadon::Private::Render::RHI::NRI
 	using StreamTextureDataDescription = Vadon::Render::RHI::StreamTextureDataDescription;
 
 	using TextureDescription = Vadon::Render::RHI::TextureDescription;
+	using TextureAccessState = Vadon::Render::RHI::TextureAccessState;
 	using TextureHandle = Vadon::Render::RHI::TextureHandle;
 
 	using WindowHandle = Vadon::Render::RHI::WindowHandle;
 	using WindowDescription = Vadon::Render::RHI::WindowDescription;
+	using WindowTexture = Vadon::Render::RHI::WindowTexture;
 
 	class Device : public Vadon::Render::RHI::Device
 	{
@@ -54,6 +57,8 @@ namespace Vadon::Private::Render::RHI::NRI
 		~Device();
 
 		BufferHandle create_buffer(const BufferDescription& description) override;
+		BufferAccessState get_buffer_access_state(BufferHandle buffer_handle) const override;
+		void set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state) override;
 		void remove_buffer(BufferHandle buffer_handle) override;
 
 		CommandAllocatorHandle create_command_allocator(QueueHandle queue_handle) override;
@@ -84,6 +89,7 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Streamer& get_nri_streamer(StreamerHandle streamer_handle);
 
 		nri::Buffer* get_nri_buffer(BufferHandle buffer_handle);
+		nri::Pipeline* get_nri_graphics_pipeline(GraphicsShaderHandle shader_handle);
 		nri::Texture* get_nri_texture(TextureHandle texture_handle);
 		nri::Descriptor* get_nri_texture_rtv(TextureHandle texture_handle);
 
@@ -93,6 +99,8 @@ namespace Vadon::Private::Render::RHI::NRI
 		void remove_graphics_shader(GraphicsShaderHandle shader_handle) override;
 
 		TextureHandle create_texture(const TextureDescription& description) override;
+		TextureAccessState get_texture_access_state(TextureHandle texture_handle) const override;
+		void set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state) override;
 		void remove_texture(TextureHandle texture_handle) override;
 
 		QueueHandle get_queue(QueueType type, uint32_t index) override;
@@ -100,8 +108,9 @@ namespace Vadon::Private::Render::RHI::NRI
 		void queue_wait_idle(QueueHandle queue_handle) override;
 
 		WindowHandle create_window(const WindowDescription& description) override;
-		TextureHandle get_window_next_texture(WindowHandle window_handle) override;
-		void present_window(WindowHandle window_handle) override;
+		WindowTexture get_window_next_texture(WindowHandle window_handle, uint32_t frame_count) override;
+		void resize_window(WindowHandle window_handle, uint32_t width, uint32_t height) override;
+		void present_window(WindowHandle window_handle, const WindowTexture& acquired_texture) override;
 		void remove_window(WindowHandle window_handle) override;
 
 		void wait_idle() override;

@@ -2,178 +2,116 @@
 
 #include <Vadon/Core/CoreInterface.hpp>
 
+#include <Vadon/Render/RHI/Resource/CommandList.hpp>
+
+#include <Vadon/Private/Render/Frame/CommandBuffer.hpp>
+
 #include <algorithm>
 
 namespace Vadon::Private::Render
 {
 	FrameGraphHandle FrameSystem::create_graph(const FrameGraphInfo& graph_info)
 	{
-		// Only thing we care about is whether a pass needs the output of another pass
-		using PassIndexVector = std::vector<size_t>;
-		std::unordered_map<std::string, PassIndexVector> resource_lookup;
+		FrameGraphHandle graph_handle;
 
+		// TODO: find ways to parallelize!
+		// For now, we just execute passes one after the other, but we use the pass metadata to track
+		// what barriers, sync, etc. is needed
+
+		// We also validate that all passes reference resources that were declared
+		for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
 		{
-			size_t current_pass_index = 0;
-			for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
+			for (const ::Vadon::Foundation::UUID& current_pass_res_id : current_pass.resources)
 			{
-				for (const Vadon::Render::PassResource& current_target : current_pass.targets)
+				if (graph_info.find_resource(current_pass_res_id) == nullptr)
 				{
-					if (current_target.out_name.empty())
-					{
-						continue;
-					}
-
-					PassIndexVector& node_indices = resource_lookup[current_target.out_name];
-					node_indices.push_back(current_pass_index);
+					VADON_ERROR("Pass is using resource ID that is not in global resource list!");
+					return graph_handle;
 				}
-				++current_pass_index;
 			}
+
+			for (const ::Vadon::Foundation::UUID& current_pass_target_id : current_pass.targets)
+			{
+				if (graph_info.find_resource(current_pass_target_id) == nullptr)
+				{
+					VADON_ERROR("Pass is using target ID that is not in global resource list!");
+					return graph_handle;
+				}
+			}
+
+			// TODO: also validate that it's not simultaneously using a pass as a target!
 		}
 
-		std::unordered_map<size_t, PassIndexVector> pass_child_lookup;
-		std::vector<bool> root_nodes(graph_info.passes.size(), true);
+		FrameGraphHandle new_graph_handle = m_graph_pool.add();
+		FrameGraph& new_frame_graph = m_graph_pool.get(new_graph_handle);
+
+		// Store the node data
+		new_frame_graph.nodes.reserve(graph_info.passes.size());
+		for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
 		{
-			size_t current_pass_index = 0;
-			for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
-			{
-				// Check whether we want to draw to something that has to be done by another pass first
-				for (const Vadon::Render::PassResource& current_target : current_pass.targets)
-				{
-					auto target_it = resource_lookup.find(current_target.name);
-					if (target_it != resource_lookup.end())
-					{
-						// Add to all passes that work on this target
-						for (size_t parent_pass_index : target_it->second)
-						{
-							pass_child_lookup[parent_pass_index].push_back(current_pass_index);
-						}
-						root_nodes[current_pass_index] = false;
-					}
-				}
-
-				// Check whether any of the input resources are the result of earlier passes
-				for (const Vadon::Render::PassResource& current_resource : current_pass.resources)
-				{
-					auto resource_it = resource_lookup.find(current_resource.name);
-					if (resource_it != resource_lookup.end())
-					{
-						// Add to all passes that work on this resource
-						for (size_t parent_pass_index : resource_it->second)
-						{
-							pass_child_lookup[parent_pass_index].push_back(current_pass_index);
-						}
-						root_nodes[current_pass_index] = false;
-					}
-				}
-
-				++current_pass_index;
-			}
-
-			for (auto& current_node_pair : pass_child_lookup)
-			{
-				// Sort and remove duplicates for good measure
-				PassIndexVector& current_node_children = current_node_pair.second;
-				std::sort(current_node_children.begin(), current_node_children.end());
-
-				current_node_children.erase(std::unique(current_node_children.begin(), current_node_children.end()), current_node_children.end());
-			}
-
-			// TODO: make sure graph is DAG!!!
-			FrameGraphHandle new_graph_handle = m_graph_pool.add();
-			FrameGraph& new_frame_graph = m_graph_pool.get(new_graph_handle);
-
-			// Store the node data
-			new_frame_graph.nodes.reserve(graph_info.passes.size());
-			for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
-			{
-				new_frame_graph.nodes.emplace_back(FrameGraphNode{ current_pass, Vadon::Utilities::DataRange() });
-			}
-
-			// Cache root nodes
-			{
-				size_t current_node_index = 0;
-				for (bool is_root : root_nodes)
-				{
-					if (is_root)
-					{
-						new_frame_graph.root_nodes.push_back(current_node_index);
-					}
-					++current_node_index;
-				}
-
-				std::sort(new_frame_graph.root_nodes.begin(), new_frame_graph.root_nodes.end());
-			}
-
-			// Build the graph
-			{
-				std::vector<size_t> node_index_queue(new_frame_graph.root_nodes);
-				size_t current_queue_index = 0;
-
-				// Keep track of which nodes we added already
-				std::vector<bool> visited_nodes(graph_info.passes.size(), false);
-
-				while (current_queue_index < node_index_queue.size())
-				{
-					const size_t current_node_index = node_index_queue[current_queue_index];
-					FrameGraphNode& current_node = new_frame_graph.nodes[current_node_index];
-
-					auto pass_children_it = pass_child_lookup.find(current_node_index);
-					if (pass_children_it != pass_child_lookup.end())
-					{
-						const PassIndexVector& current_node_children = pass_children_it->second;
-						current_node.child_nodes.count = static_cast<int32_t>(current_node_children.size());
-						current_node.child_nodes.offset = static_cast<int32_t>(new_frame_graph.child_indices.size());
-
-						for (size_t current_child_index : current_node_children)
-						{
-							// Only add children who aren't added by other nodes
-							if (!visited_nodes[current_child_index])
-							{
-								node_index_queue.push_back(current_child_index);
-								new_frame_graph.child_indices.push_back(current_child_index);
-
-								visited_nodes[current_child_index] = true;
-							}
-						}
-					}
-
-					++current_queue_index;
-				}
-			}
-
-			return new_graph_handle;
+			new_frame_graph.nodes.emplace_back(FrameGraphNode{ current_pass });
 		}
+
+		new_frame_graph.resources = graph_info.resources;
+
+		return new_graph_handle;
 	}
 
-	void FrameSystem::execute_graph(FrameGraphHandle graph_handle)
+	void FrameSystem::execute_graph(FrameGraphHandle graph_handle, Vadon::Render::RHI::CommandList& command_list)
 	{
-		// FIXME: fit this into the task system?
-		// We should be able to run render tasks in parallel with unrelated tasks, as long as render tasks themselves are kept in sequence
-		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
-	
-		// Execute the graph breadth-first
-		std::vector<size_t> node_index_queue(frame_graph.root_nodes);
-		size_t current_queue_index = 0;
+		const FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
 
-		while (current_queue_index < node_index_queue.size())
+		Vadon::Render::CommandBuffer* command_buffer = new CommandBuffer(m_engine_core, command_list);
+
+		std::vector<Vadon::Render::RHI::BufferHandle> input_buffers;
+		std::vector<Vadon::Render::RHI::TextureHandle> input_textures;
+		std::vector<Vadon::Render::RHI::TextureHandle> targets;
+
+		for (const FrameGraphNode& current_node : frame_graph.nodes)
 		{
-			const size_t current_node_index = node_index_queue[current_queue_index];
-			const FrameGraphNode& current_node = frame_graph.nodes[current_node_index];
+			input_buffers.clear();
+			input_textures.clear();
+			targets.clear();
 
-			// Run the pass execution function
-			current_node.pass.execution();
-
-			// Add children to queue
-			if (current_node.child_nodes.count > 0)
+			for (const ::Vadon::Foundation::UUID& resource_uuid : current_node.pass.resources)
 			{
-				auto child_indices_begin = frame_graph.child_indices.begin() + current_node.child_nodes.offset;
-				auto child_indices_end = child_indices_begin + current_node.child_nodes.count;
-
-				node_index_queue.insert(node_index_queue.end(), child_indices_begin, child_indices_end);
+				const Vadon::Render::FrameResource* current_resource = frame_graph.find_resource(resource_uuid);
+				if (current_resource->is_valid() == true)
+				{
+					if (current_resource->buffer.is_valid() == true)
+					{
+						input_buffers.push_back(current_resource->buffer);
+					}
+					else
+					{
+						input_textures.push_back(current_resource->texture);
+					}
+				}
 			}
 
-			++current_queue_index;
+			for (const ::Vadon::Foundation::UUID& target_uuid : current_node.pass.targets)
+			{
+				const Vadon::Render::FrameResource* current_target = frame_graph.find_resource(target_uuid);
+				if (current_target->texture.is_valid() == true)
+				{
+					targets.push_back(current_target->texture);
+				}
+			}
+
+			Vadon::Render::RenderPassCommand pass_command = {};
+			pass_command.input_buffers = input_buffers;
+			pass_command.input_textures = input_textures;
+			pass_command.targets = targets;
+
+			command_buffer->begin_render_pass(pass_command);
+
+			current_node.pass.execution(*command_buffer);
+
+			command_buffer->end_render_pass();
 		}
+
+		command_buffer->dispatch();
+		command_buffer->clear();
 	}
 
 	void FrameSystem::remove_graph(FrameGraphHandle graph_handle)
@@ -189,12 +127,12 @@ namespace Vadon::Private::Render
 
 	bool FrameSystem::initialize()
 	{
-		// TODO!!!
+		// TODO: anything?
 		return true;
 	}
 
 	void FrameSystem::shutdown()
 	{
-		// TODO!!!
+		// TODO: anything?
 	}
 }

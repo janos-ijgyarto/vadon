@@ -492,7 +492,7 @@ namespace
 		NRIDescriptor nri_srv;
 		NRIDescriptor nri_uav;
 
-		Vadon::Render::RHI::AccessStage last_access;
+		Vadon::Render::RHI::BufferAccessState access_state;
 
 		// NOTE: if valid, this buffer belongs to a streamer
 		Vadon::Render::RHI::StreamerHandle streamer;
@@ -515,6 +515,7 @@ namespace
 	{
 		Vadon::Render::RHI::FenceDescription description;
 		nri::Fence* nri_fence;
+		Vadon::Render::RHI::WindowHandle window; // NOTE: in case this is a semaphore for a swap chain
 	};
 
 	struct NRIGraphicsShader
@@ -552,9 +553,8 @@ namespace
 
 	struct NRISwapChainTexture
 	{
-		// NOTE: these fences are internal only, so we don't add them to the fence pool
-		nri::Fence* acquire_semaphore;
-		nri::Fence* release_semaphore;
+		Vadon::Render::RHI::FenceHandle acquire_semaphore;
+		Vadon::Render::RHI::FenceHandle release_semaphore;
 
 		Vadon::Render::RHI::TextureHandle texture;
 	};
@@ -565,10 +565,6 @@ namespace
 		nri::SwapChain* nri_swapchain = nullptr;
 
 		std::vector<NRISwapChainTexture> textures;
-		uint32_t present_count = 0;
-		int acquired_texture_index = -1;
-
-		bool is_acquired() const { return (acquired_texture_index >= 0); }
 	};
 
 	struct NRITextureDescriptor
@@ -596,7 +592,7 @@ namespace
 		// NOTE: if valid, this texture actually belongs to a swap chain
 		Vadon::Render::RHI::WindowHandle window;
 
-		Vadon::Render::RHI::AccessStage last_access;
+		Vadon::Render::RHI::TextureAccessState access_state;
 	};
 
 	struct NRIDescriptorHeap
@@ -605,6 +601,13 @@ namespace
 
 		DescriptorSlotPool resource_pool;
 		DescriptorSlotPool sampler_pool;
+	};
+
+	struct NRISwapChainCreateTexture
+	{
+		nri::Fence* acquire_semaphore;
+		nri::Fence* release_semaphore;
+		NRITexture texture;
 	};
 }
 
@@ -766,6 +769,93 @@ namespace Vadon::Private::Render::RHI::NRI
 
 			return new_buffer_handle;
 		}
+
+		nri::SwapChain* create_nri_swap_chain(const WindowDescription& description, std::vector<NRISwapChainCreateTexture>& temp_textures)
+		{
+			const NRIQueue& queue = m_queues.get(description.queue);
+			nri::Queue* nri_queue = get_nri_queue(queue.type, queue.index);
+
+			nri::SwapChainDesc nri_desc = {};
+			nri_desc.window.windows.hwnd = description.platform_handle.window_handle;
+			nri_desc.width = description.width;
+			nri_desc.height = description.height;
+			nri_desc.queue = nri_queue;
+			nri_desc.format = nri::SwapChainFormat::BT709_G22_8BIT;
+			nri_desc.flags = nri::SwapChainBits::NONE;
+			if (description.vsync)
+			{
+				nri_desc.flags |= nri::SwapChainBits::VSYNC;
+			}
+			if (description.allow_tearing)
+			{
+				nri_desc.flags |= nri::SwapChainBits::ALLOW_TEARING;
+			}
+			nri_desc.queuedFrameNum = description.vsync ? 2 : 3;
+			nri_desc.textureNum = nri_desc.queuedFrameNum + 1;
+
+			nri::SwapChain* nri_swap_chain = nullptr;
+			NRI_ABORT_ON_FAILURE(m_nri_interface.swap_chain.CreateSwapChain(*m_device, nri_desc, nri_swap_chain));
+
+			uint32_t swap_chain_texture_num = 0;
+			nri::Texture* const* swap_chain_textures = m_nri_interface.swap_chain.GetSwapChainTextures(*nri_swap_chain, swap_chain_texture_num);
+
+			const nri::Format swap_chain_format = m_nri_interface.core.GetTextureDesc(*swap_chain_textures[0]).format;
+
+			for (uint32_t texture_index = 0; texture_index < swap_chain_texture_num; ++texture_index)
+			{
+				nri::TextureViewDesc texture_view_desc = { swap_chain_textures[texture_index], nri::TextureView::COLOR_ATTACHMENT, swap_chain_format };
+
+				nri::Descriptor* rtv_descriptor = nullptr;
+				NRI_ABORT_ON_FAILURE(m_nri_interface.core.CreateTextureView(texture_view_desc, rtv_descriptor));
+
+				NRISwapChainCreateTexture current_temp_texture = {};
+
+				NRI_ABORT_ON_FAILURE(m_nri_interface.core.CreateFence(*m_device, { nri::SWAPCHAIN_SEMAPHORE }, current_temp_texture.acquire_semaphore));
+				NRI_ABORT_ON_FAILURE(m_nri_interface.core.CreateFence(*m_device, { nri::SWAPCHAIN_SEMAPHORE }, current_temp_texture.release_semaphore));
+
+				current_temp_texture.texture.nri_texture = swap_chain_textures[texture_index];
+				current_temp_texture.texture.nri_rtv.nri_view_desc = texture_view_desc;
+				current_temp_texture.texture.nri_rtv.descriptor.nri_descriptor = rtv_descriptor;
+
+				temp_textures.push_back(current_temp_texture);
+			}
+
+			return nri_swap_chain;
+		}
+
+		void destroy_nri_swap_chain(WindowHandle window_handle, NRISwapChain& swap_chain)
+		{
+			for (NRISwapChainTexture& current_texture : swap_chain.textures)
+			{
+				// Destroy semaphores
+				NRIFence& acquire_semaphore = m_fences.get(current_texture.acquire_semaphore);
+				VADON_ASSERT(acquire_semaphore.window == window_handle, "Invalid swap chain semaphore!");
+
+				m_nri_interface.core.DestroyFence(acquire_semaphore.nri_fence);
+				acquire_semaphore.nri_fence = nullptr;
+				acquire_semaphore.window.invalidate();
+
+				NRIFence& release_semaphore = m_fences.get(current_texture.acquire_semaphore);
+				VADON_ASSERT(release_semaphore.window == window_handle, "Invalid swap chain semaphore!");
+
+				m_nri_interface.core.DestroyFence(release_semaphore.nri_fence);
+				release_semaphore.nri_fence = nullptr;
+				release_semaphore.window.invalidate();
+
+				NRITexture& current_texture_data = m_textures.get(current_texture.texture);
+				VADON_ASSERT(current_texture_data.window.is_valid() == true, "Invalid texture in swap chain!");
+
+				// NOTE: we only destroy the RTV descriptor, everything else is handled by the swap chain object
+				current_texture_data.nri_texture = nullptr;
+				current_texture_data.window.invalidate();
+
+				m_nri_interface.core.DestroyDescriptor(current_texture_data.nri_rtv.descriptor.nri_descriptor);
+				current_texture_data.nri_rtv.descriptor.nri_descriptor = nullptr;
+			}
+
+			m_nri_interface.swap_chain.DestroySwapChain(swap_chain.nri_swapchain);
+			swap_chain.nri_swapchain = nullptr;
+		}
 	};
 
 	Device::Device(const DeviceDescription& description)
@@ -852,6 +942,18 @@ namespace Vadon::Private::Render::RHI::NRI
 		new_buffer.nri_uav = buffer_uav;
 
 		return new_buffer_handle;
+	}
+
+	BufferAccessState Device::get_buffer_access_state(BufferHandle buffer_handle) const
+	{
+		const NRIBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
+		return buffer.access_state;
+	}
+
+	void Device::set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state)
+	{
+		NRIBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
+		buffer.access_state = access_state;
 	}
 
 	void Device::remove_buffer(BufferHandle buffer_handle)
@@ -984,6 +1086,8 @@ namespace Vadon::Private::Render::RHI::NRI
 	void Device::remove_fence(FenceHandle fence_handle)
 	{
 		NRIFence& fence = m_internal->m_fences.get(fence_handle);
+
+		VADON_ASSERT(fence.window.is_valid() == false, "Cannot directly remove a window fence!");
 
 		m_internal->m_nri_interface.core.DestroyFence(fence.nri_fence);
 
@@ -1149,6 +1253,11 @@ namespace Vadon::Private::Render::RHI::NRI
 		return m_internal->m_buffers.get(buffer_handle).nri_buffer;
 	}
 
+	nri::Pipeline* Device::get_nri_graphics_pipeline(GraphicsShaderHandle shader_handle)
+	{
+		return m_internal->m_graphics_shaders.get(shader_handle).nri_pipeline;
+	}
+
 	nri::Texture* Device::get_nri_texture(TextureHandle texture_handle)
 	{
 		return m_internal->m_textures.get(texture_handle).nri_texture;
@@ -1158,7 +1267,7 @@ namespace Vadon::Private::Render::RHI::NRI
 	{
 		return m_internal->m_textures.get(texture_handle).nri_rtv.descriptor.nri_descriptor;
 	}
-
+	
 	nri::StageBits Device::get_nri_stage_bits(Vadon::Render::RHI::ShaderStage stages)
 	{
 		return c_nri_shader_stage_mapping.convert(stages);
@@ -1280,6 +1389,18 @@ namespace Vadon::Private::Render::RHI::NRI
 		return new_texture_handle;
 	}
 
+	TextureAccessState Device::get_texture_access_state(TextureHandle texture_handle) const
+	{
+		const NRITexture& texture = m_internal->m_textures.get(texture_handle);
+		return texture.access_state;
+	}
+
+	void Device::set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state)
+	{
+		NRITexture& texture = m_internal->m_textures.get(texture_handle);
+		texture.access_state = access_state;
+	}
+
 	void Device::remove_texture(TextureHandle texture_handle)
 	{
 		NRITexture& texture = m_internal->m_textures.get(texture_handle);
@@ -1390,153 +1511,153 @@ namespace Vadon::Private::Render::RHI::NRI
 
 	WindowHandle Device::create_window(const WindowDescription& description)
 	{
-		const NRIQueue& queue = m_internal->m_queues.get(description.queue);
-		nri::Queue* nri_queue = m_internal->get_nri_queue(queue.type, queue.index);
+		std::vector<NRISwapChainCreateTexture> temp_textures;
+		nri::SwapChain* nri_swap_chain = m_internal->create_nri_swap_chain(description, temp_textures);
 
-		nri::SwapChainDesc nri_desc = {};
-		nri_desc.window.windows.hwnd = description.platform_handle.window_handle;
-		nri_desc.width = description.width;
-		nri_desc.height = description.height;
-		nri_desc.queue = nri_queue;
-		nri_desc.format = nri::SwapChainFormat::BT709_G22_8BIT;
-		nri_desc.flags = nri::SwapChainBits::NONE;
-		if (description.vsync)
-		{
-			nri_desc.flags |= nri::SwapChainBits::VSYNC;
-		}
-		if (description.allow_tearing)
-		{
-			nri_desc.flags |= nri::SwapChainBits::ALLOW_TEARING;
-		}
-		nri_desc.queuedFrameNum = description.vsync ? 2 : 3;
-		nri_desc.textureNum = nri_desc.queuedFrameNum + 1;
-
-		nri::SwapChain* nri_swap_chain = nullptr;
-		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.swap_chain.CreateSwapChain(*m_internal->m_device, nri_desc, nri_swap_chain));
-
-		uint32_t swap_chain_texture_num = 0;
-		nri::Texture* const* swap_chain_textures = m_internal->m_nri_interface.swap_chain.GetSwapChainTextures(*nri_swap_chain, swap_chain_texture_num);
-
-		const nri::Format swap_chain_format = m_internal->m_nri_interface.core.GetTextureDesc(*swap_chain_textures[0]).format;
-
-		std::vector<NRITexture> temp_textures;
-		std::vector<NRISwapChainTexture> temp_swap_chain_textures;
-
-		for (uint32_t texture_index = 0; texture_index < swap_chain_texture_num; ++texture_index)
-		{
-			nri::TextureViewDesc texture_view_desc = { swap_chain_textures[texture_index], nri::TextureView::COLOR_ATTACHMENT, swap_chain_format };
-
-			nri::Descriptor* rtv_descriptor = nullptr;
-			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateTextureView(texture_view_desc, rtv_descriptor));
-
-			nri::Fence* acquire_semaphore = nullptr;
-			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateFence(*m_internal->m_device, { nri::SWAPCHAIN_SEMAPHORE }, acquire_semaphore));
-
-			nri::Fence* release_semaphore = nullptr;
-			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateFence(*m_internal->m_device, { nri::SWAPCHAIN_SEMAPHORE }, release_semaphore));
-
-			NRITexture temp_texture;
-			temp_texture.nri_texture = swap_chain_textures[texture_index];
-			temp_texture.nri_rtv.nri_view_desc = texture_view_desc;
-			temp_texture.nri_rtv.descriptor.nri_descriptor = rtv_descriptor;
-
-			temp_textures.push_back(temp_texture);
-
-			NRISwapChainTexture temp_sc_texture = {};
-			temp_sc_texture.acquire_semaphore = acquire_semaphore;
-			temp_sc_texture.release_semaphore = release_semaphore;
-
-			temp_swap_chain_textures.push_back(temp_sc_texture);
-		}
+		const uint32_t swap_chain_texture_num = static_cast<uint32_t>(temp_textures.size());
 
 		// Everything succeeded, now we add objects to the pool
 		WindowHandle new_window_handle = m_internal->m_windows.add();
 
+		NRISwapChain& new_swap_chain = m_internal->m_windows.get(new_window_handle);
+		new_swap_chain.description = description;
+		new_swap_chain.nri_swapchain = nri_swap_chain;
+
 		for (uint32_t texture_index = 0; texture_index < swap_chain_texture_num; ++texture_index)
 		{
-			const NRITexture& temp_texture = temp_textures[texture_index];
-			NRISwapChainTexture& temp_sc_texture = temp_swap_chain_textures[texture_index];
+			const NRISwapChainCreateTexture& current_temp_texture = temp_textures[texture_index];
+			NRISwapChainTexture new_sc_texture = {};
+
+			{
+				new_sc_texture.acquire_semaphore = m_internal->m_fences.add();
+				NRIFence& acquire_semaphore = m_internal->m_fences.get(new_sc_texture.acquire_semaphore);
+
+				acquire_semaphore.nri_fence = current_temp_texture.acquire_semaphore;
+				acquire_semaphore.window = new_window_handle;
+			}
+
+			{
+				new_sc_texture.release_semaphore = m_internal->m_fences.add();
+				NRIFence& release_semaphore = m_internal->m_fences.get(new_sc_texture.release_semaphore);
+
+				release_semaphore.nri_fence = current_temp_texture.release_semaphore;
+				release_semaphore.window = new_window_handle;
+			}
 
 			TextureHandle sc_texture_handle = m_internal->m_textures.add();
 			NRITexture& current_texture = m_internal->m_textures.get(sc_texture_handle);
-			current_texture = temp_texture;
+			current_texture = current_temp_texture.texture;
 			current_texture.window = new_window_handle;
 
-			temp_sc_texture.texture = sc_texture_handle;
+			new_swap_chain.textures.push_back(new_sc_texture);
 		}
-
-		NRISwapChain& new_swap_chain = m_internal->m_windows.get(new_window_handle);
-
-		new_swap_chain.description = description;
-		new_swap_chain.nri_swapchain = nri_swap_chain;
-		new_swap_chain.textures = temp_swap_chain_textures;
 
 		return new_window_handle;
 	}
 
-	TextureHandle Device::get_window_next_texture(WindowHandle window_handle)
+	WindowTexture Device::get_window_next_texture(WindowHandle window_handle, uint32_t frame_count)
 	{
 		NRISwapChain& swap_chain = m_internal->m_windows.get(window_handle);
 
-		VADON_ASSERT(swap_chain.is_acquired() == false, "Swap chain texture already acquired for this frame!");
-
-		uint32_t semaphore_index = swap_chain.present_count % static_cast<uint32_t>(swap_chain.textures.size());
-		nri::Fence* acquire_semaphore = swap_chain.textures[semaphore_index].acquire_semaphore;
+		const uint32_t semaphore_index = frame_count % static_cast<uint32_t>(swap_chain.textures.size());
+		NRIFence& acquire_semaphore = m_internal->m_fences.get(swap_chain.textures[semaphore_index].acquire_semaphore);
 
 		uint32_t current_swap_chain_texture_index = 0;
-		m_internal->m_nri_interface.swap_chain.AcquireNextTexture(*swap_chain.nri_swapchain, *acquire_semaphore, current_swap_chain_texture_index);
+		m_internal->m_nri_interface.swap_chain.AcquireNextTexture(*swap_chain.nri_swapchain, *acquire_semaphore.nri_fence, current_swap_chain_texture_index);
 
-		swap_chain.acquired_texture_index = static_cast<int>(current_swap_chain_texture_index);
+		const NRISwapChainTexture& acquired_sc_texture = swap_chain.textures[current_swap_chain_texture_index];
 
-		const NRISwapChainTexture& swap_chain_texture = swap_chain.textures[current_swap_chain_texture_index];
-		return swap_chain_texture.texture;
+		WindowTexture window_texture = {};
+		window_texture.texture = acquired_sc_texture.texture;
+		window_texture.acquire_semaphore = acquired_sc_texture.acquire_semaphore;
+		window_texture.release_semaphore = acquired_sc_texture.release_semaphore;
+
+		return window_texture;
 	}
 
-	void Device::present_window(WindowHandle window_handle)
+	void Device::resize_window(WindowHandle window_handle, uint32_t width, uint32_t height)
+	{
+		// FIXME: we wait for a complete device flush, maybe not necessary?
+		wait_idle();
+
+		// Destroy previous swap chain contents
+		// Keep the RHI handles so client code is agnostic, can keep using the same handles
+		NRISwapChain& swap_chain = m_internal->m_windows.get(window_handle);
+		m_internal->destroy_nri_swap_chain(window_handle, swap_chain);
+
+		swap_chain.description.width = width > 0 ? static_cast<uint16_t>(width) : 1;
+		swap_chain.description.height = height > 0 ? static_cast<uint16_t>(height) : 1;
+
+		std::vector<NRISwapChainCreateTexture> temp_textures;
+
+		swap_chain.nri_swapchain = m_internal->create_nri_swap_chain(swap_chain.description, temp_textures);
+
+		VADON_ASSERT(temp_textures.size() == swap_chain.textures.size(), "Different texture count after resize!");
+		const uint32_t swap_chain_texture_num = static_cast<uint32_t>(temp_textures.size());
+
+		// Remap the objects referenced by the swap chain
+		WindowHandle new_window_handle = m_internal->m_windows.add();
+
+		for (uint32_t texture_index = 0; texture_index < swap_chain_texture_num; ++texture_index)
+		{
+			const NRISwapChainCreateTexture& current_temp_texture = temp_textures[texture_index];
+
+			NRISwapChainTexture& prev_sc_texture = swap_chain.textures[texture_index];
+
+			{
+				NRIFence& prev_acquire_semaphore = m_internal->m_fences.get(prev_sc_texture.acquire_semaphore);
+				prev_acquire_semaphore.nri_fence = current_temp_texture.acquire_semaphore;
+				prev_acquire_semaphore.window = window_handle;
+			}
+
+			{
+				NRIFence& prev_release_semaphore = m_internal->m_fences.get(prev_sc_texture.release_semaphore);
+				prev_release_semaphore.nri_fence = current_temp_texture.release_semaphore;
+				prev_release_semaphore.window = window_handle;
+			}
+
+			NRITexture& prev_texture = m_internal->m_textures.get(prev_sc_texture.texture);
+
+			prev_texture = current_temp_texture.texture;
+			prev_texture.window = window_handle;
+		}
+	}
+
+	void Device::present_window(WindowHandle window_handle, const WindowTexture& acquired_texture)
 	{
 		NRISwapChain& swap_chain = m_internal->m_windows.get(window_handle);
 
-		VADON_ASSERT(swap_chain.is_acquired() == true, "Did not acquire swap chain for this frame!");
+		const NRIFence& release_semaphore_fence = m_internal->m_fences.get(acquired_texture.release_semaphore);		
+		VADON_ASSERT(release_semaphore_fence.window == window_handle, "Release semaphore does not belong to window!");
 
-		const NRISwapChainTexture& swap_chain_texture = swap_chain.textures[swap_chain.acquired_texture_index];
-		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.swap_chain.QueuePresent(*swap_chain.nri_swapchain, *swap_chain_texture.release_semaphore, 0));
-
-		++swap_chain.present_count;
+		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.swap_chain.QueuePresent(*swap_chain.nri_swapchain, *release_semaphore_fence.nri_fence, 0));
 	}
 
 	void Device::remove_window(WindowHandle window_handle)
 	{
 		NRISwapChain& swap_chain = m_internal->m_windows.get(window_handle);
 
+		// Clean up the NRI objects
+		m_internal->destroy_nri_swap_chain(window_handle, swap_chain);
+
+		// Remove the texture entries
 		for (NRISwapChainTexture& current_texture : swap_chain.textures)
 		{
-			// Destroy semaphores
-			m_internal->m_nri_interface.core.DestroyFence(current_texture.acquire_semaphore);
-			m_internal->m_nri_interface.core.DestroyFence(current_texture.release_semaphore);
+			m_internal->m_fences.remove(current_texture.acquire_semaphore);
+			m_internal->m_fences.remove(current_texture.release_semaphore);
 
-			NRITexture& current_texture_data = m_internal->m_textures.get(current_texture.texture);
-			VADON_ASSERT(current_texture_data.window.is_valid() == false, "Invalid texture in swap chain!");
-
-			// NOTE: we only destroy the RTV descriptor, everything else is handled by the swap chain object
-			m_internal->m_nri_interface.core.DestroyDescriptor(current_texture_data.nri_rtv.descriptor.nri_descriptor);
-			current_texture_data.nri_rtv.descriptor.nri_descriptor = nullptr;
-			current_texture_data.window.invalidate();
-
-			// Remove the texture entry
 			m_internal->m_textures.remove(current_texture.texture);
 		}
 
 		swap_chain.textures.clear();
 
-		m_internal->m_nri_interface.swap_chain.DestroySwapChain(swap_chain.nri_swapchain);
-		swap_chain.nri_swapchain = nullptr;
-
+		// Remove the swap chain entry
 		m_internal->m_windows.remove(window_handle);
 	}
 
 	void Device::wait_idle()
 	{
-		m_internal->m_nri_interface.core.DeviceWaitIdle(m_internal->m_device);
+		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.DeviceWaitIdle(m_internal->m_device));
 	}
 
 	nri::CoreInterface& Device::get_nri_core_interface()

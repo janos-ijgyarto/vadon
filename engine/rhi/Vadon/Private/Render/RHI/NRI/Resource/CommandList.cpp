@@ -61,19 +61,39 @@ namespace
 		{ Vadon::Render::RHI::PlaneFlags::STENCIL, nri::PlaneBits::STENCIL }
 	});
 
-	nri::AttachmentDesc to_nri_attachment_desc(Vadon::Private::Render::RHI::NRI::Device& device, const Vadon::Render::RHI::RenderPassTarget& pass_target)
+	nri::ClearValue to_nri_clear_value(const Vadon::Render::RHI::RenderTargetClearValue& clear_value, Vadon::Render::RHI::PlaneFlags planes)
+	{
+		nri::ClearValue nri_value = {};
+
+		if (Vadon::Utilities::enum_has_any_flag(planes, Vadon::Render::RHI::PlaneFlags::COLOR) == true)
+		{
+			const Vadon::Math::ColorVector color_vector = Vadon::Math::ColorRGBA::to_rgba_vector(clear_value.color);
+			nri_value.color.f.x = color_vector.x;
+			nri_value.color.f.y = color_vector.y;
+			nri_value.color.f.z = color_vector.z;
+			nri_value.color.f.w = color_vector.w;
+		}
+		else
+		{
+			nri_value.depthStencil.depth = clear_value.depth;
+			nri_value.depthStencil.stencil = clear_value.stencil;
+		}
+
+		return nri_value;
+	}
+
+	nri::AttachmentDesc to_nri_attachment_desc(Vadon::Private::Render::RHI::NRI::Device& device, const Vadon::Render::RHI::RenderPassTarget& pass_target, Vadon::Render::RHI::PlaneFlags planes)
 	{
 		nri::AttachmentDesc nri_desc = {};
-		nri_desc.descriptor = device.get_nri_texture_rtv(pass_target.texture);
+		nri_desc.descriptor = pass_target.texture.is_valid() ? device.get_nri_texture_rtv(pass_target.texture) : nullptr;
 
-		const Vadon::Math::ColorVector color_vector = Vadon::Math::ColorRGBA::to_rgba_vector(pass_target.clear_value.color);
-		nri_desc.clearValue.color.f.x = color_vector.x;
-		nri_desc.clearValue.color.f.y = color_vector.y;
-		nri_desc.clearValue.color.f.z = color_vector.z;
-		nri_desc.clearValue.color.f.w = color_vector.w;
+		if (nri_desc.descriptor != nullptr)
+		{
+			nri_desc.clearValue = to_nri_clear_value(pass_target.clear_value, planes);
 
-		nri_desc.loadOp = c_nri_load_op_mapping.at(pass_target.load_op);
-		nri_desc.storeOp = c_nri_store_op_mapping.at(pass_target.store_op);
+			nri_desc.loadOp = c_nri_load_op_mapping.at(pass_target.load_op);
+			nri_desc.storeOp = c_nri_store_op_mapping.at(pass_target.store_op);
+		}
 
 		return nri_desc;
 	}
@@ -119,13 +139,13 @@ namespace Vadon::Private::Render::RHI::NRI
 		for(size_t target_index = 0; target_index < pass_description.targets.size(); ++target_index)
 		{
 			const Vadon::Render::RHI::RenderPassTarget& current_target = pass_description.targets[target_index];			
-			nri_attachments[target_index] = to_nri_attachment_desc(m_device, current_target);
+			nri_attachments[target_index] = to_nri_attachment_desc(m_device, current_target, Vadon::Render::RHI::PlaneFlags::COLOR);
 		}
 
 		nri_desc.colors = nri_attachments.data();
 		nri_desc.colorNum = static_cast<uint32_t>(pass_description.targets.size());
-		nri_desc.depth = to_nri_attachment_desc(m_device, pass_description.depth);
-		nri_desc.stencil = to_nri_attachment_desc(m_device, pass_description.stencil);
+		nri_desc.depth = to_nri_attachment_desc(m_device, pass_description.depth, Vadon::Render::RHI::PlaneFlags::DEPTH);
+		nri_desc.stencil = to_nri_attachment_desc(m_device, pass_description.stencil, Vadon::Render::RHI::PlaneFlags::STENCIL);
 
 		m_device.get_nri_core_interface().CmdBeginRendering(*m_nri_command_buffer, nri_desc);
 	}
@@ -135,7 +155,63 @@ namespace Vadon::Private::Render::RHI::NRI
 		m_device.get_nri_core_interface().CmdEndRendering(*m_nri_command_buffer);
 	}
 
-	void CommandList::set_viewports(std::span<Viewport> viewports)
+	void CommandList::clear_targets(std::span<ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles)
+	{
+		std::array<nri::ClearAttachmentDesc, 8> nri_descs = {};
+		VADON_ASSERT(descriptions.size() <= nri_descs.size(), "Too many entries!");
+		for (size_t target_index = 0; target_index < descriptions.size(); ++target_index)
+		{
+			const ClearTargetDescription& current_description = descriptions[target_index];
+
+			nri::ClearAttachmentDesc& current_nri_desc = nri_descs[target_index];
+			current_nri_desc = {};
+
+			current_nri_desc.value = to_nri_clear_value(current_description.value, current_description.planes);
+			current_nri_desc.colorAttachmentIndex = current_description.target_index;
+		}
+
+		std::array<nri::Rect, 8> nri_rects = {};
+		VADON_ASSERT(rectangles.size() <= nri_rects.size(), "Too many entries!");
+		for (size_t rect_index = 0; rect_index < rectangles.size(); ++rect_index)
+		{
+			const Vadon::Math::RectangleInt current_rect = rectangles[rect_index];
+
+			nri::Rect& current_nri_rect = nri_rects[rect_index];
+			current_nri_rect = {};
+
+			current_nri_rect.x = static_cast<int16_t>(current_rect.position.x);
+			current_nri_rect.x = static_cast<int16_t>(current_rect.position.y);
+			current_nri_rect.width = static_cast<nri::Dim_t>(current_rect.size.x);
+			current_nri_rect.height = static_cast<nri::Dim_t>(current_rect.size.y);
+		}
+
+		m_device.get_nri_core_interface().CmdClearAttachments(*m_nri_command_buffer, nri_descs.data(), static_cast<uint32_t>(descriptions.size()), nri_rects.data(), static_cast<uint32_t>(rectangles.size()));
+	}
+
+	void CommandList::set_graphics_shader(GraphicsShaderHandle shader_handle)
+	{
+		m_device.get_nri_core_interface().CmdSetPipeline(*m_nri_command_buffer, *m_device.get_nri_graphics_pipeline(shader_handle));
+	}
+
+	void CommandList::set_root_constants(const SetRootConstantsDescription& description)
+	{
+		nri::SetRootConstantsDesc nri_desc = {};
+		nri_desc.rootConstantIndex = description.root_constant_index;
+		nri_desc.data = description.data;
+		nri_desc.size = description.size;
+		nri_desc.offset = description.offset;
+
+		m_device.get_nri_core_interface().CmdSetRootConstants(*m_nri_command_buffer, nri_desc);
+	}
+
+	void CommandList::set_index_buffer(BufferHandle buffer_handle, uint64_t offset, IndexType index_type)
+	{
+		const nri::IndexType nri_index_type = index_type == IndexType::UINT16 ? nri::IndexType::UINT16 : nri::IndexType::UINT32;
+
+		m_device.get_nri_core_interface().CmdSetIndexBuffer(*m_nri_command_buffer, *m_device.get_nri_buffer(buffer_handle), offset, nri_index_type);
+	}
+
+	void CommandList::set_viewports(std::span<const Viewport> viewports)
 	{
 		std::array<nri::Viewport, 8> nri_viewports;
 		for (size_t viewport_index = 0; viewport_index < viewports.size(); ++viewport_index)
@@ -155,12 +231,12 @@ namespace Vadon::Private::Render::RHI::NRI
 		m_device.get_nri_core_interface().CmdSetViewports(*m_nri_command_buffer, nri_viewports.data(), static_cast<uint32_t>(viewports.size()));
 	}
 
-	void CommandList::set_scissors(std::span<Vadon::Math::RectangleInt> scissor_rectangles)
+	void CommandList::set_scissors(std::span<const Vadon::Render::ScissorRectangle> scissor_rectangles)
 	{
 		std::array<nri::Rect, 8> nri_scissors;
 		for (size_t rect_index = 0; rect_index < scissor_rectangles.size(); ++rect_index)
 		{
-			const Vadon::Math::RectangleInt& current_scissor = scissor_rectangles[rect_index];
+			const Vadon::Render::ScissorRectangle& current_scissor = scissor_rectangles[rect_index];
 
 			nri::Rect& nri_rect = nri_scissors[rect_index];
 			nri_rect.x = static_cast<int16_t>(current_scissor.position.x);
@@ -186,7 +262,7 @@ namespace Vadon::Private::Render::RHI::NRI
 
 			nri_barrier.buffer = m_device.get_nri_buffer(current_barrier.buffer);
 			nri_barrier.before = to_nri_access_stage(current_barrier.before);
-			nri_barrier.after = to_nri_access_stage(current_barrier.after);
+			nri_barrier.after = to_nri_access_stage(current_barrier.state_after.stage);
 		}
 
 		std::array<nri::TextureBarrierDesc, 16> nri_texture_barriers;
@@ -201,12 +277,12 @@ namespace Vadon::Private::Render::RHI::NRI
 
 			nri_barrier.texture = m_device.get_nri_texture(current_barrier.texture);
 			nri_barrier.before = to_nri_access_layout_stage(current_barrier.before);
-			nri_barrier.after = to_nri_access_layout_stage(current_barrier.after);
-			nri_barrier.mipOffset = current_barrier.mip_offset;
-			nri_barrier.mipNum = current_barrier.mip_count;
-			nri_barrier.layerOffset = current_barrier.layer_offset;
-			nri_barrier.layerNum = current_barrier.layer_count;
-			nri_barrier.planes = c_nri_plane_bits_mapping.convert(current_barrier.planes);
+			nri_barrier.after = to_nri_access_layout_stage(current_barrier.state_after.stage);
+			nri_barrier.mipOffset = current_barrier.state_after.mip_offset;
+			nri_barrier.mipNum = current_barrier.state_after.mip_count;
+			nri_barrier.layerOffset = current_barrier.state_after.layer_offset;
+			nri_barrier.layerNum = current_barrier.state_after.layer_count;
+			nri_barrier.planes = c_nri_plane_bits_mapping.convert(current_barrier.state_after.planes);
 		}
 
 		nri::BarrierDesc nri_desc = {};

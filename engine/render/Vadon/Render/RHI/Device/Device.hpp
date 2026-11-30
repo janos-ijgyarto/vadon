@@ -34,6 +34,8 @@ namespace Vadon::Render::RHI
 		const DeviceDescription& get_description() const { return m_description; }
 
 		virtual BufferHandle create_buffer(const BufferDescription& description) = 0;
+		virtual BufferAccessState get_buffer_access_state(BufferHandle buffer_handle) const = 0;
+		virtual void set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state) = 0;
 		virtual void remove_buffer(BufferHandle buffer_handle) = 0;
 
 		virtual CommandAllocatorHandle create_command_allocator(QueueHandle queue_handle) = 0;
@@ -65,6 +67,8 @@ namespace Vadon::Render::RHI
 		virtual void remove_streamer(StreamerHandle streamer_handle) = 0;
 
 		virtual TextureHandle create_texture(const TextureDescription& description) = 0;
+		virtual TextureAccessState get_texture_access_state(TextureHandle texture_handle) const = 0;
+		virtual void set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state) = 0;
 		virtual void remove_texture(TextureHandle texture_handle) = 0;
 
 		virtual QueueHandle get_queue(QueueType type, uint32_t index = 0) = 0;
@@ -72,8 +76,9 @@ namespace Vadon::Render::RHI
 		virtual void queue_wait_idle(QueueHandle queue_handle) = 0;
 
 		virtual WindowHandle create_window(const WindowDescription& description) = 0;
-		virtual TextureHandle get_window_next_texture(WindowHandle window_handle) = 0;
-		virtual void present_window(WindowHandle window_handle) = 0;
+		virtual WindowTexture get_window_next_texture(WindowHandle window_handle, uint32_t frame_count) = 0;
+		virtual void resize_window(WindowHandle window_handle, uint32_t width, uint32_t height) = 0;
+		virtual void present_window(WindowHandle window_handle, const WindowTexture& acquired_texture) = 0;
 		virtual void remove_window(WindowHandle window_handle) = 0;
 
 		virtual void wait_idle() = 0;

@@ -10,16 +10,26 @@ namespace Vadon::Private::Render
 	struct FrameGraphNode
 	{
 		Vadon::Render::RenderPass pass;
-		Vadon::Utilities::DataRange child_nodes;
+		// TODO: anything else?
 	};
 
 	struct FrameGraph
 	{
+		std::vector<Vadon::Render::FrameResource> resources;
 		std::vector<FrameGraphNode> nodes;
 
-		using NodeIndexVector = std::vector<size_t>;
-		NodeIndexVector root_nodes;
-		NodeIndexVector child_indices;
+		const Vadon::Render::FrameResource* find_resource(const ::Vadon::Foundation::UUID& resource_uuid) const
+		{
+			for (const Vadon::Render::FrameResource& current_resource : resources)
+			{
+				if (current_resource.uuid == resource_uuid)
+				{
+					return &current_resource;
+				}
+			}
+
+			return nullptr;
+		}
 
 		friend class FrameSystem;
 	};

@@ -1,11 +1,11 @@
 #ifndef VADON_RENDER_RHI_RESOURCE_COMMANDLIST_HPP
 #define VADON_RENDER_RHI_RESOURCE_COMMANDLIST_HPP
 #include <Vadon/Math/Color.hpp>
-#include <Vadon/Math/Rectangle.hpp>
+
+#include <Vadon/Render/Frame/State.hpp>
 
 #include <Vadon/Render/RHI/Device/Barrier.hpp>
 #include <Vadon/Render/RHI/Device/Streamer.hpp>
-#include <Vadon/Render/RHI/Resource/Texture.hpp>
 namespace Vadon::Render::RHI
 {
 	VADON_DECLARE_TYPED_POOL_HANDLE(CommandAllocator, CommandAllocatorHandle);
@@ -23,7 +23,8 @@ namespace Vadon::Render::RHI
 		NONE
 	};
 
-	struct RenderPassClearValue
+	// FIXME: in NRI this is a union, should we treat the values as mutually exclusive?
+	struct RenderTargetClearValue
 	{
 		Vadon::Math::ColorRGBA color;
 		float depth;
@@ -33,7 +34,7 @@ namespace Vadon::Render::RHI
 	struct RenderPassTarget
 	{
 		TextureHandle texture;
-		RenderPassClearValue clear_value;
+		RenderTargetClearValue clear_value;
 		RenderPassLoadOperation load_op;
 		RenderPassStoreOperation store_op;
 		// TODO: multisample resolve
@@ -46,11 +47,15 @@ namespace Vadon::Render::RHI
 		RenderPassTarget stencil;
 	};
 
-	struct Viewport
+	struct ClearTargetDescription
 	{
-		Vadon::Math::Rectangle rectangle;
-		Vadon::Math::Vector2 depth_min_max;
+		RenderTargetClearValue value;
+		PlaneFlags planes = PlaneFlags::ALL;
+		uint8_t target_index;
 	};
+
+	using Viewport = Vadon::Render::Viewport;
+	using ScissorRectangle = Vadon::Render::ScissorRectangle;
 
 	struct DrawDescription
 	{
@@ -69,6 +74,20 @@ namespace Vadon::Render::RHI
 		uint32_t base_instance;
 	};
 
+	enum class IndexType
+	{
+		UINT16,
+		UINT32
+	};
+
+	struct SetRootConstantsDescription 
+	{
+		uint32_t root_constant_index;
+		const void* data;
+		uint32_t size;
+		uint32_t offset;
+	};
+
 	class CommandList
 	{
 	public:
@@ -81,8 +100,15 @@ namespace Vadon::Render::RHI
 		virtual void begin_rendering(const RenderPassDescription& pass_description) = 0;
 		virtual void end_rendering() = 0;
 
-		virtual void set_viewports(std::span<Viewport> viewports) = 0;
-		virtual void set_scissors(std::span<Vadon::Math::RectangleInt> scissor_rectangles) = 0;
+		virtual void clear_targets(std::span<ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles) = 0;
+
+		virtual void set_graphics_shader(GraphicsShaderHandle shader_handle) = 0;
+		virtual void set_root_constants(const SetRootConstantsDescription& description) = 0;
+		
+		virtual void set_index_buffer(BufferHandle buffer_handle, uint64_t offset, IndexType index_type) = 0;
+
+		virtual void set_viewports(std::span<const Viewport> viewports) = 0;
+		virtual void set_scissors(std::span<const ScissorRectangle> scissor_rectangles) = 0;
 
 		virtual void barrier(const BarrierDescription& description) = 0;
 
