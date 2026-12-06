@@ -17,7 +17,7 @@ namespace Vadon::Render::RHI
 	struct ShaderStageDescription
 	{
 		ShaderStage stage = ShaderStage::ALL;
-		std::span<char> bytecode;
+		std::span<const char> bytecode;
 	};
 
 	enum class RasterizerFillMode : uint8_t
@@ -89,6 +89,9 @@ namespace Vadon::Render::RHI
 		COLOR_G = 1 << 1,
 		COLOR_B = 1 << 2,
 		COLOR_A = 1 << 3,
+
+		COLOR_RGB = COLOR_R | COLOR_G | COLOR_B,
+		COLOR_RGBA = COLOR_RGB | COLOR_A
 	};
 
 	struct ShaderBlendInfo

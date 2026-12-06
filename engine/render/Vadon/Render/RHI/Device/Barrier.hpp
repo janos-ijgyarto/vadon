@@ -113,6 +113,28 @@ namespace Vadon::Render::RHI
         std::span<BufferBarrier> buffers;
         std::span<TextureBarrier> textures;
 	};
+
+    struct BufferUploadDescription
+    {
+        BufferHandle buffer;
+        const void* data; // NOTE: must 
+        AccessStage after;
+    };
+
+    struct TextureSubresourceUploadDescription
+    {
+        std::span<const char> slice_data;
+        uint32_t row_pitch;
+        uint32_t slice_pitch;
+    };
+
+    struct TextureUploadDescription
+    {
+        std::span<const TextureSubresourceUploadDescription> subresources;
+        TextureHandle texture;
+        AccessLayoutStage after;
+        PlaneFlags planes = PlaneFlags::ALL;
+    };
 }
 VADON_ENABLE_BITWISE_OPERATORS(Vadon::Render::RHI::PlaneFlags);
 #endif

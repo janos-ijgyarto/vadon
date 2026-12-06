@@ -10,7 +10,7 @@
 #include <Vadon/Render/RHI/Resource/Shader.hpp>
 namespace Vadon::Render::RHI
 {
-	enum class GraphicsAPI
+	enum class GraphicsAPI : uint8_t
 	{
 		NULL_API = 1 << 0,
 		D3D12 = 1 << 1,
@@ -26,6 +26,17 @@ namespace Vadon::Render::RHI
 		// TODO: optional argument to specify which queue(s) to create
 		bool enable_validation = false;
 		bool enable_backend_validation = false;
+
+		// FIXME: this is very hacky, we need a more robust system!
+		static const char* get_graphics_api_name(GraphicsAPI graphics_api)
+		{
+			if (static_cast<uint8_t>(graphics_api) & static_cast<uint8_t>(GraphicsAPI::D3D12))
+			{
+				return "D3D12";
+			}
+
+			return "UNKNOWN";
+		}
 	};
 
 	class Device
@@ -34,6 +45,7 @@ namespace Vadon::Render::RHI
 		const DeviceDescription& get_description() const { return m_description; }
 
 		virtual BufferHandle create_buffer(const BufferDescription& description) = 0;
+		virtual uint32_t get_buffer_heap_index(BufferHandle buffer_handle, BufferUsage usage) const = 0; // FIXME: ideally we should not have to expose this, shaders should provide interface for mapping handles to descriptors
 		virtual BufferAccessState get_buffer_access_state(BufferHandle buffer_handle) const = 0;
 		virtual void set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state) = 0;
 		virtual void remove_buffer(BufferHandle buffer_handle) = 0;
@@ -53,6 +65,7 @@ namespace Vadon::Render::RHI
 		virtual void remove_fence(FenceHandle fence_handle) = 0;
 
 		virtual SamplerHandle create_sampler(const SamplerDescription& description) = 0;
+		virtual uint32_t get_sampler_heap_index(SamplerHandle sampler_handle) = 0; // FIXME: ideally we should not have to expose this, shaders should provide interface for mapping handles to descriptors
 		virtual void remove_sampler(SamplerHandle sampler_handle) = 0;
 				
 		virtual GraphicsShaderHandle create_graphics_shader(const GraphicsShaderDescription& description) = 0;
@@ -67,6 +80,7 @@ namespace Vadon::Render::RHI
 		virtual void remove_streamer(StreamerHandle streamer_handle) = 0;
 
 		virtual TextureHandle create_texture(const TextureDescription& description) = 0;
+		virtual uint32_t get_texture_heap_index(TextureHandle texture_handle, TextureUsage usage) const = 0; // FIXME: ideally we should not have to expose this, shaders should provide interface for mapping handles to descriptors
 		virtual TextureAccessState get_texture_access_state(TextureHandle texture_handle) const = 0;
 		virtual void set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state) = 0;
 		virtual void remove_texture(TextureHandle texture_handle) = 0;
@@ -74,6 +88,7 @@ namespace Vadon::Render::RHI
 		virtual QueueHandle get_queue(QueueType type, uint32_t index = 0) = 0;
 		virtual void queue_submit(QueueHandle queue_handle, const QueueSubmitDescription& queue_submit) = 0;
 		virtual void queue_wait_idle(QueueHandle queue_handle) = 0;
+		virtual void upload_resource_data(QueueHandle queue_handle, std::span<BufferUploadDescription> buffers, std::span<TextureUploadDescription> textures) = 0;
 
 		virtual WindowHandle create_window(const WindowDescription& description) = 0;
 		virtual WindowTexture get_window_next_texture(WindowHandle window_handle, uint32_t frame_count) = 0;

@@ -1,17 +1,13 @@
 #include <Vadon/Private/Render/Canvas/CanvasSystem.hpp>
 
-#include <Vadon/Core/Configuration.hpp>
-
 #include <Vadon/Math/Vector/Rotate.hpp>
 
 #include <Vadon/Render/Canvas/Context.hpp>
 
-#include <Vadon/Render/GraphicsAPI/Buffer/BufferSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Pipeline/PipelineSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/RenderTarget/RenderTargetSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Resource/ResourceSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Shader/ShaderSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Texture/TextureSystem.hpp>
+#include <Vadon/Render/Frame/Draw.hpp>
+
+#include <Vadon/Render/RHI/RHISystem.hpp>
+#include <Vadon/Render/RHI/Device/Device.hpp>
 
 #include <Vadon/Render/Utilities/EmbeddedShader.hpp>
 #include <Vadon/Render/Utilities/Projection.hpp>
@@ -23,17 +19,25 @@
 #include <Vadon/Private/Render/Canvas/Shader_VS.hpp>
 #include <Vadon/Private/Render/Canvas/Shader_PS.hpp>
 
+#include <Vadon/Utilities/Data/Alignment.hpp>
+
 #include <algorithm>
+#include <array>
 
 namespace Vadon::Private::Render::Canvas
 {
 	namespace
 	{
-		struct alignas(16) ShaderCanvasView
+		struct alignas(16) CanvasRootConstants
 		{
 			Matrix4 view_projection = Matrix4(1.0f);
 			Matrix4 projection = Matrix4(1.0f); // Passing in projection without view for view-agnostic layers
-			// TODO: any other data?
+			uint32_t layer_buffer;
+			uint32_t material_buffer;
+			uint32_t sampler;
+			uint32_t primitive_buffer;
+			uint32_t primitive_base_offset;
+			uint32_t _padding[3];
 		};
 
 		struct alignas(16) ShaderCanvasLayer
@@ -138,20 +142,24 @@ namespace Vadon::Private::Render::Canvas
 			return 0;
 		}
 
-		uint32_t get_primitive_info(const ItemData& item, PrimitiveType type, MaterialHandle material)
+		PrimitiveHeader get_primitive_header(const ItemData& item, PrimitiveType type, MaterialHandle material, uint32_t (&textures)[3])
 		{
-			return PrimitiveInfo{ .type = type, .layer = item.info.layer.handle.index, .material = material.handle.index }.to_index();
+			return PrimitiveInfo{ .type = type,
+				.layer = item.info.layer.handle.index,
+				.material = material.handle.index,
+				.textures = { textures[0], textures[1], textures[2] }
+			}.to_header();
 		}
 	}
 
-	void CanvasSystem::FrameData::add_command(PrimitiveType primitive_type, Vadon::Render::SRVHandle texture_srv, const RenderState& render_state)
+	void CanvasSystem::FrameData::add_command(PrimitiveType primitive_type, const RenderState& render_state)
 	{
 		const int32_t index_count = get_primitive_index_count(primitive_type);
 
 		if (primitive_batches.empty() == false)
 		{
 			FrameData::PrimitiveBatch& prev_batch = primitive_batches.back();
-			if ((prev_batch.texture_srv == texture_srv) && (prev_batch.render_state == render_state))
+			if (prev_batch.render_state == render_state)
 			{
 				// Can just append to previous batch
 				prev_batch.index_count += index_count;
@@ -163,7 +171,6 @@ namespace Vadon::Private::Render::Canvas
 		// Add new batch
 		FrameData::PrimitiveBatch& new_batch = primitive_batches.emplace_back();
 		new_batch.index_count = index_count;
-		new_batch.texture_srv = texture_srv;
 		new_batch.render_state = render_state;
 
 		add_primitive_indices(primitive_type);
@@ -368,334 +375,265 @@ namespace Vadon::Private::Render::Canvas
 		return batch_data.command_buffer;
 	}
 
-	void CanvasSystem::render(const RenderContext& context)
+	void CanvasSystem::render(const RenderContext& context, Vadon::Render::CommandBuffer& command_buffer)
 	{
-		update_shared_data();
+		update_shared_data(command_buffer);
 		update_frame_data(context);
 
-		init_render_state(context);
+		if (m_frame_data.primitive_batches.empty() == true)
+		{
+			// Nothing to do
+			return;
+		}
 
-		Vadon::Render::GraphicsAPI& graphics_api = m_engine_core.get_system<Vadon::Render::GraphicsAPI>();
-		Vadon::Render::ResourceSystem& resource_system = m_engine_core.get_system<Vadon::Render::ResourceSystem>();
+		// Gather parameters and begin render pass
+		{
+			std::array<Vadon::Render::RHI::TextureHandle, 8> canvas_targets = {};
+			std::array<Vadon::Render::RHI::Viewport, 8> canvas_viewports = {};
+			std::array<Vadon::Render::RHI::ScissorRectangle, 8> canvas_scissors = {};
 
-		RenderState last_render_state;
+			const Vadon::Render::RHI::ScissorRectangle max_scissor = { .position = {0, 0}, .size{std::numeric_limits<int>::max(), std::numeric_limits<int>::max()} };
+			for (size_t viewport_index = 0; viewport_index < context.viewports.size(); ++viewport_index)
+			{
+				canvas_targets[viewport_index] = context.viewports[viewport_index].target;
+				canvas_viewports[viewport_index] = context.viewports[viewport_index].viewport_params;
+				canvas_scissors[viewport_index] = max_scissor; // FIXME: for now we just set a scissor which doesn't clip anything
+			}
 
-		int32_t index_offset = 0;
+			Vadon::Render::RHI::BufferHandle input_buffers[] = {
+				m_shared_data.layers_cbuffer,
+				m_shared_data.materials_buffer
+			};
+
+			Vadon::Render::RenderPassCommand render_pass_command = {};
+			render_pass_command.input_buffers = input_buffers;
+			render_pass_command.targets = std::span<Vadon::Render::RHI::TextureHandle>(canvas_targets.data(), context.viewports.size());
+
+			command_buffer.begin_render_pass(render_pass_command);
+
+			command_buffer.set_viewports(std::span<Vadon::Render::RHI::Viewport>(canvas_viewports.data(), context.viewports.size()));
+			command_buffer.set_scissors(std::span<Vadon::Render::RHI::ScissorRectangle>(canvas_scissors.data(), context.viewports.size()));
+		}
+
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
+		// Prepare root constants
+		Vadon::Render::CommandDataHandle root_constants_handle;
+		{
+			CanvasRootConstants root_constants = {};
+
+			constexpr Vector2 c_projection_near_far = { -100.0f, 100.0f };
+
+			const Vector2 bottom_left = -(context.camera.view_rectangle.size * 0.5f);
+			const Vector2 top_right = context.camera.view_rectangle.size * 0.5f;
+
+			root_constants.projection = Vadon::Render::create_directx_orthographic_projection_matrix(bottom_left.x, top_right.x, bottom_left.y, top_right.y, c_projection_near_far.x, c_projection_near_far.y, Vadon::Render::CoordinateSystem::RIGHT_HAND);
+			{
+				const Matrix4 view = {
+					context.camera.zoom, 0, 0, -context.camera.view_rectangle.position.x * context.camera.zoom,
+					0, context.camera.zoom, 0, -context.camera.view_rectangle.position.y * context.camera.zoom,
+					0, 0, 1, 0,
+					0, 0, 0, 1
+				};
+
+				root_constants.view_projection = view * root_constants.projection;
+			}
+
+			// FIXME: we are requesting the indices directly from the device
+			// Instead, we should use a system which maps this when the command buffer is being dispatched
+			// so we can keep using handles until the last possible moment
+			root_constants.layer_buffer = rhi_device.get_buffer_heap_index(m_shared_data.layers_cbuffer, Vadon::Render::RHI::BufferUsage::CONSTANT);
+			root_constants.material_buffer = rhi_device.get_buffer_heap_index(m_shared_data.materials_buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
+			root_constants.sampler = rhi_device.get_sampler_heap_index(m_default_sampler);
+			root_constants.primitive_buffer = rhi_device.get_buffer_heap_index(m_frame_data.streamed_data_offset.buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
+			root_constants.primitive_base_offset = static_cast<uint32_t>(m_frame_data.streamed_data_offset.offset);
+
+			root_constants_handle = command_buffer.allocate_data(&root_constants, sizeof(CanvasRootConstants));
+		}
+
+		Vadon::Render::RHI::GraphicsShaderHandle shader_handle = m_default_shader;
+		RenderState last_render_state{
+			.alpha_blend = false
+		};
+
+		Vadon::Render::DrawIndexBuffer index_buffer;
+		index_buffer.buffer = m_frame_data.streamed_data_offset.buffer;
+		index_buffer.offset = m_frame_data.streamed_data_offset.offset + (m_frame_data.indices.size() * sizeof(uint32_t));
+
+		uint32_t index_offset = 0;
 		for (const FrameData::PrimitiveBatch& current_batch : m_frame_data.primitive_batches)
 		{
-			// Apply the texture
-			Vadon::Render::SRVHandle current_texture_srv = (current_batch.texture_srv.is_valid() == true) ? current_batch.texture_srv : m_default_texture_srv;
-			resource_system.apply_shader_resource(Vadon::Render::ShaderType::PIXEL, current_texture_srv, 2);
-
 			if (current_batch.render_state != last_render_state)
 			{
 				// Apply the render state
-				// FIXME: need more robust pipeline state management!
-				m_pipeline_state.blend_update.blend_state = current_batch.render_state.alpha_blend ? m_alpha_blend_state : m_blend_disabled_state;
-
-				Vadon::Render::PipelineSystem& pipeline_system = m_engine_core.get_system<Vadon::Render::PipelineSystem>();
-				pipeline_system.apply_blend_state(m_pipeline_state.blend_update);
-
+				// TODO: have a more flexible way to select shader
+				shader_handle = current_batch.render_state.alpha_blend ? m_default_with_transparency_shader : m_default_shader;
 				last_render_state = current_batch.render_state;
 			}
 
 			// Draw the batch
-			const Vadon::Render::DrawCommand current_draw_command {
-					.type = Vadon::Render::DrawCommandType::INDEXED,
-					.vertices = Vadon::Utilities::DataRange(),
-					.indices = Vadon::Utilities::DataRange{ .offset = index_offset, .count = current_batch.index_count }
+			const Vadon::Render::DrawCommand current_draw_command{
+				.vertex_count = 0,
+				.index_count = current_batch.index_count,
+				.instance_count = 1,
+				.base_index = index_offset,
+				.base_vertex = 0,
+				.base_instance = 0,
+				.shader = shader_handle,
+				.vertex_buffer = Vadon::Render::RHI::BufferHandle{},
+				.index_buffer = index_buffer,
+				.root_constants = root_constants_handle
 			};
-			graphics_api.draw(current_draw_command);
+
+			command_buffer.draw_command(current_draw_command);
 
 			// Update index offset
 			index_offset += current_batch.index_count;
 		}
+
+		command_buffer.end_render_pass();
 	}
 
 	bool CanvasSystem::initialize()
 	{
-		// FIXME: this requires CanvasSystem to be explicitly aware of the renderer config
-		// Could instead make it agnostic and accept null handles from the Null backend?
-		// That approach would risk delaying an error until after initialization!
-		const bool is_renderer_disabled = Utilities::to_bool(m_engine_core.get_config().render_config.flags & Vadon::Core::RenderConfigurationFlags::DISABLE_RENDERING);
-		if (is_renderer_disabled == true)
-		{
-			return true;
-		}
-
-		// Create pipeline state
-		{
-			Vadon::Render::PipelineSystem& pipeline_system = m_engine_core.get_system<Vadon::Render::PipelineSystem>();
-
-			// Add alpha-blending
-			{
-				Vadon::Render::BlendInfo blend_info;
-				Vadon::Render::RenderTargetBlendInfo& rt_blend_info = blend_info.render_target[0];
-
-				// Make a disabled blend state
-				rt_blend_info.blend_enable = false;
-				rt_blend_info.write_mask = Vadon::Render::ColorWriteEnable::ALL;
-				m_blend_disabled_state = pipeline_system.get_blend_state(blend_info);
-
-				if (m_blend_disabled_state.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-
-				// Make alpha blend state for translucent canvas items
-				rt_blend_info.blend_enable = true;
-				rt_blend_info.source_blend = Vadon::Render::BlendType::SRC_ALPHA;
-				rt_blend_info.dest_blend = Vadon::Render::BlendType::INV_SRC_ALPHA;
-				rt_blend_info.blend_operation = Vadon::Render::BlendOperation::ADD;
-				rt_blend_info.source_blend_alpha = Vadon::Render::BlendType::ONE;
-				rt_blend_info.dest_blend_alpha = Vadon::Render::BlendType::INV_SRC_ALPHA;
-				rt_blend_info.blend_operation_alpha = Vadon::Render::BlendOperation::ADD;
-				rt_blend_info.write_mask = Vadon::Render::ColorWriteEnable::ALL;
-
-				m_alpha_blend_state = pipeline_system.get_blend_state(blend_info);
-				if (m_alpha_blend_state.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-
-				m_pipeline_state.blend_update.blend_state = m_blend_disabled_state;
-				m_pipeline_state.blend_update.blend_factor.fill(1.0f);
-			}
-
-			// Add depth
-			{
-				Vadon::Render::DepthStencilInfo depth_stencil_info;
-
-				Vadon::Render::DepthInfo& depth_info = depth_stencil_info.depth;
-
-				// Create disabled depth state (won't be using depth buffer for now)
-				depth_info.enable = false;
-				depth_info.write_mask = Vadon::Render::DepthWriteMask::ALL;
-				depth_info.comparison_func = Vadon::Render::GraphicsAPIComparisonFunction::LESS;
-
-				Vadon::Render::StencilInfo& stencil_info = depth_stencil_info.stencil;
-
-				stencil_info.enable = false;
-				stencil_info.front_face.fail = stencil_info.front_face.depth_fail = stencil_info.front_face.pass = Vadon::Render::StencilOperation::KEEP;
-				stencil_info.front_face.comparison_func = Vadon::Render::GraphicsAPIComparisonFunction::ALWAYS;
-				stencil_info.back_face = stencil_info.front_face;
-
-				m_pipeline_state.depth_stencil_update.depth_stencil = pipeline_system.get_depth_stencil_state(depth_stencil_info);
-
-				if (m_pipeline_state.depth_stencil_update.depth_stencil.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-
-				m_pipeline_state.depth_stencil_update.stencil_ref = 0;
-			}
-		}
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+		const Vadon::Render::RHI::DeviceDescription device_desc = rhi_device.get_description();
 
 		// Create shaders
-		Vadon::Render::GraphicsAPI& graphics_api = m_engine_core.get_system<Vadon::Render::GraphicsAPI>();
-		Vadon::Render::ShaderSystem& shader_system = m_engine_core.get_system<Vadon::Render::ShaderSystem>();
-
 		{
-			// NOTE: no need for vertex layout, we procedurally generate polygons in the shader
-			Vadon::Render::ShaderInfo vertex_shader_info;
-			vertex_shader_info.name = "CanvasVShader";
-			vertex_shader_info.type = Vadon::Render::ShaderType::VERTEX;
+			Vadon::Render::RHI::ShaderStageDescription shader_stages[2] = {};
 
-			const Vadon::Render::EmbeddedShaderData vs_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderVS);
-
-			const size_t shader_index = vs_data.get_shader_index(graphics_api.get_name());
-			VADON_ASSERT(shader_index != size_t(-1), "Shader not compiled!");
-			const size_t shader_data_offset = vs_data.get_shader_data_offset(shader_index);
-
-			m_shader.vertex_shader = shader_system.create_shader(vertex_shader_info, vs_data.shader_data + shader_data_offset, vs_data.shader_data_sizes[shader_index]);
-			if (m_shader.vertex_shader.is_valid() == false)
+			// FIXME: this is a bit hacky, ideally we shouldn't need to check!
+			// Instead, have a "null entry"?
+			if(device_desc.graphics_api != Vadon::Render::RHI::GraphicsAPI::NULL_API)
 			{
-				// TODO: error message?
+				{
+					const Vadon::Render::EmbeddedShaderData vs_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderVS);
+					const size_t vs_index = vs_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
+					VADON_ASSERT(vs_index != size_t(-1), "Shader not compiled!");
+
+					shader_stages[0].stage = Vadon::Render::RHI::ShaderStage::VERTEX_STAGE;
+					shader_stages[0].bytecode = std::span<const char>(vs_data.shader_data + vs_data.get_shader_data_offset(vs_index), vs_data.shader_data_sizes[vs_index]);
+				}
+
+				{
+					const Vadon::Render::EmbeddedShaderData ps_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderPS);
+					const size_t ps_index = ps_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
+					VADON_ASSERT(ps_index != size_t(-1), "Shader not compiled!");
+
+					shader_stages[1].stage = Vadon::Render::RHI::ShaderStage::PIXEL_STAGE;
+					shader_stages[1].bytecode = std::span<const char>(ps_data.shader_data + ps_data.get_shader_data_offset(ps_index), ps_data.shader_data_sizes[ps_index]);
+				}
+			}
+
+			Vadon::Render::RHI::ShaderRenderTargetInfo shader_rts[] = {
+				{
+					.format = Vadon::Render::RHI::Format::RGBA8_UNORM,
+					.write_mask = Vadon::Render::RHI::BlendColorWriteMask::COLOR_RGBA
+				}
+			};
+
+			// First create default shader
+			Vadon::Render::RHI::GraphicsShaderDescription shader_desc = {};
+			shader_desc.stages = shader_stages;
+			shader_desc.output_merger.render_targets = shader_rts;
+
+			m_default_shader = rhi_device.create_graphics_shader(shader_desc);
+			if (m_default_shader.is_valid() == false)
+			{
+				log_error("Canvas system: failed to create default shader!\n");
+				return false;
+			}
+
+			Vadon::Render::RHI::ShaderRenderTargetInfo& rt_info = shader_rts[0];
+			rt_info.color_blend = { Vadon::Render::RHI::BlendFactor::SRC_ALPHA, Vadon::Render::RHI::BlendFactor::ONE_MINUS_SRC_ALPHA, Vadon::Render::RHI::BlendOperation::ADD };
+			rt_info.blend_enabled = true;
+
+			m_default_with_transparency_shader = rhi_device.create_graphics_shader(shader_desc);
+			if (m_default_with_transparency_shader.is_valid() == false)
+			{
+				log_error("Canvas system: failed to create default shader!\n");
 				return false;
 			}
 		}
 
+		// TODO: set up buffers and streamer
+
 		{
-			Vadon::Render::ShaderInfo pixel_shader_info;
-			pixel_shader_info.name = "CanvasPShader";
-			pixel_shader_info.type = Vadon::Render::ShaderType::PIXEL;
+			Vadon::Render::RHI::StreamerDescription streamer_desc = {};
+			streamer_desc.constant_buffer_size = 0; // TODO: use the cbuffer?
+			streamer_desc.dynamic_buffer_description.usage = Vadon::Render::RHI::BufferUsage::INDEX | Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE;
+			streamer_desc.queued_frames = 3;
+			streamer_desc.capacity = c_max_layer_data_count * sizeof(ShaderCanvasLayer) + 1024 + 1024;
 
-			const Vadon::Render::EmbeddedShaderData ps_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderPS);
-
-			const size_t shader_index = ps_data.get_shader_index(graphics_api.get_name());
-			VADON_ASSERT(shader_index != size_t(-1), "Shader not compiled!");
-			const size_t shader_data_offset = ps_data.get_shader_data_offset(shader_index);
-
-			m_shader.pixel_shader = shader_system.create_shader(pixel_shader_info, ps_data.shader_data + shader_data_offset, ps_data.shader_data_sizes[shader_index]);
-			if (m_shader.pixel_shader.is_valid() == false)
-			{
-				// TODO: error message?
-				return false;
-			}
+			m_streamer = rhi_device.create_streamer(streamer_desc);
 		}
 
-		// Set up buffers
-		Vadon::Render::BufferSystem& buffer_system = m_engine_core.get_system<Vadon::Render::BufferSystem>();
 		{
-			// Materials
-			// FIXME: could make this a constant buffer like the layers?
-			{
-				Vadon::Render::BufferInfo material_buffer_info;
-				material_buffer_info.type = Vadon::Render::BufferType::STRUCTURED;
-				material_buffer_info.usage = Vadon::Render::ResourceUsage::DEFAULT;
-				material_buffer_info.element_size = sizeof(ShaderCanvasMaterial);
-				material_buffer_info.capacity = c_max_material_count;
+			constexpr size_t c_layers_cbuffer_size = Vadon::Utilities::align_up(c_max_layer_data_count * sizeof(ShaderCanvasLayer), 256); // FIXME: get alignment requirement from device!
 
-				m_material_buffer = buffer_system.create_buffer(material_buffer_info);
+			Vadon::Render::RHI::BufferDescription layer_buffer_desc = {};			
+			layer_buffer_desc.usage = Vadon::Render::RHI::BufferUsage::CONSTANT;
+			layer_buffer_desc.size = c_layers_cbuffer_size;
 
-				if (m_material_buffer.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-
-				Vadon::Render::BufferSRVInfo buffer_srv_info;
-				buffer_srv_info.format = Vadon::Render::GraphicsAPIDataFormat::UNKNOWN;
-				buffer_srv_info.first_element = 0;
-				buffer_srv_info.num_elements = c_max_material_count;
-
-				m_material_buffer_srv = buffer_system.create_buffer_srv(m_material_buffer, buffer_srv_info);
-
-				if (m_material_buffer_srv.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-			}
-
-			// Primitive data
-			{
-				m_primitive_buffer_info.type = Vadon::Render::BufferType::STRUCTURED;
-				m_primitive_buffer_info.usage = Vadon::Render::ResourceUsage::DYNAMIC;
-				m_primitive_buffer_info.element_size = sizeof(Vector4);
-				m_primitive_buffer_info.capacity = 1024;
-
-				m_primitive_buffer = buffer_system.create_buffer(m_primitive_buffer_info);
-
-				if (m_primitive_buffer.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-
-				m_primitive_buffer_srv_info.format = Vadon::Render::GraphicsAPIDataFormat::UNKNOWN;
-				m_primitive_buffer_srv_info.first_element = 0;
-				m_primitive_buffer_srv_info.num_elements = 1024;
-
-				m_primitive_buffer_srv = buffer_system.create_buffer_srv(m_primitive_buffer, m_primitive_buffer_srv_info);
-
-				if (m_primitive_buffer_srv.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-			}
-
-			// Indices
-			{
-				m_index_buffer_info.type = Vadon::Render::BufferType::INDEX;
-				m_index_buffer_info.usage = Vadon::Render::ResourceUsage::DYNAMIC;
-				m_index_buffer_info.element_size = sizeof(uint32_t);
-				m_index_buffer_info.capacity = 1024;
-
-				m_index_buffer = buffer_system.create_buffer(m_index_buffer_info);
-
-				if (m_index_buffer.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-			}
+			m_shared_data.layers_cbuffer = rhi_device.create_buffer(layer_buffer_desc);
 		}
 
-		// Create constant buffers
 		{
-			// View
-			{
-				Vadon::Render::BufferInfo view_cbuffer_info;
-				view_cbuffer_info.type = Vadon::Render::BufferType::CONSTANT;
-				view_cbuffer_info.usage = Vadon::Render::ResourceUsage::DEFAULT;
-				view_cbuffer_info.element_size = sizeof(ShaderCanvasView);
-				view_cbuffer_info.capacity = 1;
+			Vadon::Render::RHI::BufferDescription material_buffer_desc = {};
+			material_buffer_desc.usage = Vadon::Render::RHI::BufferUsage::STRUCTURED;
+			material_buffer_desc.size = 1024 * sizeof(ShaderCanvasMaterial);
+			material_buffer_desc.structure_byte_stride = sizeof(ShaderCanvasMaterial);
 
-				constexpr ShaderCanvasView init_view;
-				m_view_cbuffer = buffer_system.create_buffer(view_cbuffer_info, &init_view);
-			}
-
-			// Layers
-			{
-				Vadon::Render::BufferInfo buffer_info;
-				buffer_info.type = Vadon::Render::BufferType::CONSTANT;
-				buffer_info.usage = Vadon::Render::ResourceUsage::DEFAULT;
-				buffer_info.element_size = sizeof(ShaderCanvasLayer);
-				buffer_info.capacity = static_cast<int32_t>(c_max_layer_data_count);
-
-				m_layers_cbuffer = buffer_system.create_buffer(buffer_info);
-				if (m_layers_cbuffer.is_valid() == false)
-				{
-					// TODO: error message?
-					return false;
-				}
-			}
+			m_shared_data.materials_buffer = rhi_device.create_buffer(material_buffer_desc);
 		}
 
 		// Create default texture
-		Vadon::Render::TextureSystem& texture_system = m_engine_core.get_system<Vadon::Render::TextureSystem>();
 		{
-			Vadon::Render::TextureInfo default_texture_info;
-			default_texture_info.dimensions.x = 1;
-			default_texture_info.dimensions.y = 1;
-			default_texture_info.mip_levels = 1;
-			default_texture_info.array_size = 1;
-			default_texture_info.format = Vadon::Render::GraphicsAPIDataFormat::R32G32B32A32_FLOAT;
-			default_texture_info.sample_info.count = 1;
-			default_texture_info.usage = Vadon::Render::ResourceUsage::DEFAULT;
-			default_texture_info.flags = Vadon::Render::TextureFlags::SHADER_RESOURCE;
+			Vadon::Render::RHI::TextureDescription default_texture_desc;
+			default_texture_desc.type = Vadon::Render::RHI::TextureType::TEXTURE_2D;
+			default_texture_desc.format = Vadon::Render::RHI::Format::RGBA32_SFLOAT;
+			default_texture_desc.usage = Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE;
+			default_texture_desc.width = 1;
+			default_texture_desc.height = 1;
+			default_texture_desc.depth = 1;
+			default_texture_desc.mip_count = 1;
+			default_texture_desc.layer_count = 1;
+			default_texture_desc.sample_count = 1;
 
-			constexpr Render::Vector4 c_placeholder_data{ 1.0f, 1.0f, 1.0f, 1.0f };
-			m_default_texture = texture_system.create_texture(default_texture_info, &c_placeholder_data);
-			if (m_default_texture.is_valid() == false)
+			m_fallback_texture = rhi_device.create_texture(default_texture_desc);
+			if (m_fallback_texture.is_valid() == false)
 			{
 				log_error("Canvas system: failed to create default texture!\n");
 				return false;
 			}
+		}
 
-			// Create texture view
-			Vadon::Render::TextureSRVInfo texture_srv_info;
-			texture_srv_info.format = Vadon::Render::GraphicsAPIDataFormat::R32G32B32A32_FLOAT;
-			texture_srv_info.type = Vadon::Render::TextureSRVType::TEXTURE_2D;
-			texture_srv_info.mip_levels = default_texture_info.mip_levels;
-			texture_srv_info.most_detailed_mip = 0;
+		{
+			constexpr Render::Vector4 c_placeholder_data{ 1.0f, 1.0f, 1.0f, 1.0f };
 
-			m_default_texture_srv = texture_system.create_shader_resource_view(m_default_texture, texture_srv_info);
-			if (m_default_texture_srv.is_valid() == false)
-			{
-				log_error("Canvas system: failed to create default texture SRV!\n");
-				return false;
-			}
+			Vadon::Render::RHI::TextureSubresourceUploadDescription texture_subresource_uploads[1] = {};
+			Vadon::Render::RHI::TextureSubresourceUploadDescription& fallback_texture_subresource = texture_subresource_uploads[0];
+
+			fallback_texture_subresource.slice_data = std::span<const char>(reinterpret_cast<const char*>(&c_placeholder_data), sizeof(Render::Vector4));
+
+			Vadon::Render::RHI::TextureUploadDescription texture_uploads[1] = {};
+			Vadon::Render::RHI::TextureUploadDescription& fallback_texture_upload = texture_uploads[0];
+			fallback_texture_upload.subresources = texture_subresource_uploads;
+			fallback_texture_upload.texture = m_fallback_texture;
+			fallback_texture_upload.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
+
+			rhi_device.upload_resource_data(rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0), std::span<Vadon::Render::RHI::BufferUploadDescription>(), texture_uploads);
 		}
 
 		// Prepare sampler
 		{
-			Vadon::Render::TextureSamplerInfo sampler_info;
-			sampler_info.filter = Vadon::Render::TextureFilter::MIN_MAG_MIP_LINEAR;
-			sampler_info.address_u = Vadon::Render::TextureAddressMode::WRAP;
-			sampler_info.address_v = Vadon::Render::TextureAddressMode::WRAP;
-			sampler_info.address_w = Vadon::Render::TextureAddressMode::WRAP;
-			sampler_info.mip_lod_bias = 0.0f;
-			sampler_info.comparison_func = Vadon::Render::GraphicsAPIComparisonFunction::ALWAYS;
-			sampler_info.min_lod = 0.0f;
-			sampler_info.max_lod = 0.0f;
+			Vadon::Render::RHI::SamplerDescription sampler_description = {};
+			sampler_description.filters.min = Vadon::Render::RHI::SamplerFilter::LINEAR;
+			sampler_description.filters.mag = Vadon::Render::RHI::SamplerFilter::LINEAR;
+			sampler_description.filters.mip = Vadon::Render::RHI::SamplerFilter::LINEAR;
 
-			m_sampler = texture_system.create_sampler(sampler_info);
+			m_default_sampler = rhi_device.create_sampler(sampler_description);
 		}
 
 		// Add default material
@@ -716,100 +654,44 @@ namespace Vadon::Private::Render::Canvas
 		return true;
 	}
 
-	void CanvasSystem::init_render_state(const RenderContext& context)
-	{
-		Vadon::Render::BufferSystem& buffer_system = m_engine_core.get_system<Vadon::Render::BufferSystem>();
-		Vadon::Render::PipelineSystem& pipeline_system = m_engine_core.get_system<Vadon::Render::PipelineSystem>();
-
-		m_pipeline_state.blend_update.blend_state = m_blend_disabled_state;
-
-		pipeline_system.apply_blend_state(m_pipeline_state.blend_update);
-		pipeline_system.apply_depth_stencil_state(m_pipeline_state.depth_stencil_update);
-		pipeline_system.apply_rasterizer_state(m_pipeline_state.rasterizer_state);
-
-		pipeline_system.set_primitive_topology(Vadon::Render::PrimitiveTopology::TRIANGLE_LIST);
-
-		// Set render target and viewport
-		// FIXME: render to multiple targets?
-		{
-			const Viewport& viewport = context.viewports.front();
-
-			// Apply RT
-			Vadon::Render::RenderTargetSystem& rt_system = m_engine_core.get_system<Vadon::Render::RenderTargetSystem>();
-			rt_system.set_target(viewport.render_target, Vadon::Render::DSVHandle());
-
-			// Apply viewport
-			rt_system.apply_viewport(viewport.render_viewport);
-		}
-
-		Vadon::Render::ShaderSystem& shader_system = m_engine_core.get_system<Vadon::Render::ShaderSystem>();
-		shader_system.apply_shader(m_shader.vertex_shader);
-		shader_system.apply_shader(m_shader.pixel_shader);
-		shader_system.set_vertex_layout(m_shader.vertex_layout);
-
-		// Set constant buffers
-		{
-			Vadon::Render::BufferHandle constant_buffers[] = { m_view_cbuffer, m_layers_cbuffer };
-			buffer_system.set_constant_buffer_slots(Vadon::Render::ShaderType::VERTEX, { .start_slot = 0, .buffers = constant_buffers });
-		}
-
-		// Update view buffer
-		// FIXME: only update when it changes?
-		{
-			constexpr Vector2 c_projection_near_far = { -100.0f, 100.0f };
-			ShaderCanvasView canvas_view;
-
-			const Vector2 bottom_left = -(context.camera.view_rectangle.size * 0.5f);
-			const Vector2 top_right = context.camera.view_rectangle.size * 0.5f;
-
-			canvas_view.projection = Vadon::Render::create_directx_orthographic_projection_matrix(bottom_left.x, top_right.x, bottom_left.y, top_right.y, c_projection_near_far.x, c_projection_near_far.y, Vadon::Render::CoordinateSystem::RIGHT_HAND);
-			{
-				const Matrix4 view = {
-					context.camera.zoom, 0, 0, -context.camera.view_rectangle.position.x * context.camera.zoom,
-					0, context.camera.zoom, 0, -context.camera.view_rectangle.position.y * context.camera.zoom,
-					0, 0, 1, 0,
-					0, 0, 0, 1
-				};
-
-				canvas_view.view_projection = view * canvas_view.projection;
-			}
-
-			buffer_system.buffer_data(m_view_cbuffer,
-				Vadon::Render::BufferWriteData{
-					.range = Vadon::Utilities::DataRange{ .offset = 0, .count = 1 },
-					.data = &canvas_view
-				});
-		}
-
-		// Set index buffer
-		buffer_system.set_index_buffer(m_index_buffer, Vadon::Render::GraphicsAPIDataFormat::R32_UINT);
-
-		// Set resources
-		Vadon::Render::ResourceSystem& resource_system = m_engine_core.get_system<Vadon::Render::ResourceSystem>();
-		{
-			Vadon::Render::SRVHandle vertex_shader_resources[] = { m_primitive_buffer_srv };
-			resource_system.apply_shader_resource_slots(Vadon::Render::ShaderType::VERTEX, { .start_slot = 1, .resources = vertex_shader_resources });
-		}
-		{
-			Vadon::Render::SRVHandle pixel_shader_resources[] = { m_material_buffer_srv, m_primitive_buffer_srv };
-			resource_system.apply_shader_resource_slots(Vadon::Render::ShaderType::PIXEL, { .start_slot = 0, .resources = pixel_shader_resources });
-		}
-
-		// Set sampler
-		Vadon::Render::TextureSystem& texture_system = m_engine_core.get_system<Vadon::Render::TextureSystem>();
-		texture_system.set_sampler(Vadon::Render::ShaderType::PIXEL, m_sampler, 2);
-	}
-
 	void CanvasSystem::shutdown()
 	{
 		// TODO!
 	}
 
-	void CanvasSystem::update_shared_data()
+	void CanvasSystem::update_shared_data(Vadon::Render::CommandBuffer& command_buffer)
 	{
 		// FIXME: use an event queue system instead?
-		update_layers();
-		update_materials();
+		if (m_shared_data.needs_update() == false)
+		{
+			return;
+		}
+
+		std::vector<Vadon::Render::RHI::BufferHandle> dest_buffers;
+
+		if (m_shared_data.dirty_materials.empty() == false)
+		{
+			dest_buffers.push_back(m_shared_data.materials_buffer);
+		}
+
+		if (m_shared_data.dirty_layers.empty() == false)
+		{
+			dest_buffers.push_back(m_shared_data.layers_cbuffer);
+		}
+
+		Vadon::Render::CopyPassCommand pass_command = {};
+		pass_command.destination_buffers = dest_buffers;
+
+		command_buffer.begin_copy_pass(pass_command);
+
+		const Vadon::Render::StreamerCopyBatch copy_batch = command_buffer.begin_copy_batch(m_streamer);
+
+		update_layers(command_buffer, copy_batch);
+		update_materials(command_buffer, copy_batch);
+
+		command_buffer.copy_streamed_data(m_streamer, copy_batch);
+
+		command_buffer.end_copy_pass();
 	}
 
 	void CanvasSystem::update_frame_data(const RenderContext& context)
@@ -817,119 +699,105 @@ namespace Vadon::Private::Render::Canvas
 		// Reset frame buffers
 		m_frame_data.clear();
 
-		constexpr static auto parse_batch_command = +[](CanvasSystem& canvas_system, const ItemData& item_data, const Transform& transform, CommandType command_type, CommandBuffer::DataVector::const_iterator& data_it) {
+		constexpr static auto parse_batch_command = +[](CanvasSystem& canvas_system, Vadon::Render::RHI::Device& rhi_device, const ItemData& item_data, const Transform& transform, CommandBuffer::CommandType command_type, CommandBuffer::DataVector::const_iterator& data_it) {
 			// NOTE: this switch excludes batch draws, i.e we don't allow nested batch draws (prevents recursion)
 			
 			// FIXME: transforms are currently computed on CPU
 			// Could shift all of this work to GPU?
 			// Either we generate primitives at final position, or we can make it so we only upload the variable data (either transform or primitives)
+
+			uint32_t texture_indices[3] = {}; // FIXME: allow for additional textures?
 			switch (command_type)
 			{
-			case CommandType::TRIANGLE:
+			case CommandBuffer::CommandType::TRIANGLE:
 			{
-				// Add command
-				canvas_system.m_frame_data.add_command(PrimitiveType::TRIANGLE, canvas_system.m_frame_data.current_texture.srv, canvas_system.m_frame_data.current_render_state);
+				const Vadon::Render::Canvas::Triangle& src_triangle = *reinterpret_cast<const Vadon::Render::Canvas::Triangle*>(std::to_address(data_it));
 
-				const TrianglePrimitiveData& src_triangle = *reinterpret_cast<const TrianglePrimitiveData*>(std::to_address(data_it));
-				TrianglePrimitiveData* dst_triangle = canvas_system.m_frame_data.add_primitive_data(src_triangle);
+				// Add command
+				canvas_system.m_frame_data.add_command(PrimitiveType::TRIANGLE, src_triangle.render_state);
+
+				const Vadon::Render::RHI::TextureHandle texture_handle = src_triangle.texture.is_valid() ? src_triangle.texture : canvas_system.get_fallback_texture();
+				texture_indices[0] = rhi_device.get_texture_heap_index(texture_handle, Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
+
+				const PrimitiveHeader header = get_primitive_header(item_data, PrimitiveType::TRIANGLE, src_triangle.material, texture_indices);
+
+				TrianglePrimitiveData* dst_triangle = canvas_system.m_frame_data.allocate_primitive<TrianglePrimitiveData>(header);
 
 				// Fixup info, apply transform
-				dst_triangle->info = get_primitive_info(item_data, PrimitiveType::TRIANGLE, canvas_system.m_frame_data.current_material);
 				for (size_t vertex = 0; vertex < 3; ++vertex)
 				{
 					Vector2& vertex_position = dst_triangle->points[vertex].position;
 					vertex_position = (Vadon::Math::Vector::rotate(vertex_position, transform.rotation) * transform.scale) + transform.position;
 				}
 
-				data_it += sizeof(TrianglePrimitiveData);
+				data_it += sizeof(Vadon::Render::Canvas::Triangle);
 			}
 			break;
-			case CommandType::RECTANGLE:
+			case CommandBuffer::CommandType::RECTANGLE:
 			{
-				const RectanglePrimitiveData& src_rectangle = *reinterpret_cast<const RectanglePrimitiveData*>(std::to_address(data_it));
+				const Vadon::Render::Canvas::Rectangle& src_rectangle = *reinterpret_cast<const Vadon::Render::Canvas::Rectangle*>(std::to_address(data_it));
 
-				// Add command (based on rectangle flags)
-				const uint32_t rectangle_flags = (src_rectangle.info >> 16) & CommandInfo::c_type_mask;
-				const bool is_filled = rectangle_flags & Vadon::Utilities::to_integral(RectanglePrimitiveFlags::FILLED);
+				const PrimitiveType rectangle_type = src_rectangle.filled ? PrimitiveType::RECTANGLE_FILL : PrimitiveType::RECTANGLE_OUTLINE;
 
-				const PrimitiveType rectangle_type = is_filled ? PrimitiveType::RECTANGLE_FILL : PrimitiveType::RECTANGLE_OUTLINE;
-				canvas_system.m_frame_data.add_command(rectangle_type, canvas_system.m_frame_data.current_texture.srv, canvas_system.m_frame_data.current_render_state);
+				texture_indices[0] = rhi_device.get_texture_heap_index(canvas_system.get_fallback_texture(), Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
 
-				RectanglePrimitiveData* dst_rectangle = canvas_system.m_frame_data.add_primitive_data(src_rectangle);
+				// Add command
+				canvas_system.m_frame_data.add_command(rectangle_type, src_rectangle.render_state);
 
-				dst_rectangle->info = get_primitive_info(item_data, rectangle_type, canvas_system.m_frame_data.current_material);
+				const PrimitiveHeader header = get_primitive_header(item_data, rectangle_type, src_rectangle.material, texture_indices);
+
+				RectanglePrimitiveData* dst_rectangle = canvas_system.m_frame_data.allocate_primitive<RectanglePrimitiveData>(header);
 				dst_rectangle->dimensions.position = (Vadon::Math::Vector::rotate(dst_rectangle->dimensions.position, transform.rotation) * transform.scale) + transform.position;
 				dst_rectangle->rotation = dst_rectangle->rotation + transform.rotation;
 				dst_rectangle->dimensions.size = dst_rectangle->dimensions.size * transform.scale;
 
-				data_it += sizeof(RectanglePrimitiveData);
+				data_it += sizeof(Vadon::Render::Canvas::Rectangle);
 			}
 			break;
-			case CommandType::CIRCLE:
+			case CommandBuffer::CommandType::CIRCLE:
 			{
+				const Vadon::Render::Canvas::Circle& src_circle = *reinterpret_cast<const Vadon::Render::Canvas::Circle*>(std::to_address(data_it));
+
 				// Add command
-				canvas_system.m_frame_data.add_command(PrimitiveType::CIRCLE, canvas_system.m_frame_data.current_texture.srv, canvas_system.m_frame_data.current_render_state);
+				canvas_system.m_frame_data.add_command(PrimitiveType::CIRCLE, src_circle.render_state);
 
-				const CirclePrimitiveData& src_circle = *reinterpret_cast<const CirclePrimitiveData*>(std::to_address(data_it));
-				CirclePrimitiveData* dst_circle = canvas_system.m_frame_data.add_primitive_data(src_circle);
+				texture_indices[0] = rhi_device.get_texture_heap_index(canvas_system.get_fallback_texture(), Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
 
-				dst_circle->info = get_primitive_info(item_data, PrimitiveType::CIRCLE, canvas_system.m_frame_data.current_material);
+				const PrimitiveHeader header = get_primitive_header(item_data, PrimitiveType::CIRCLE, src_circle.material, texture_indices);
+
+				CirclePrimitiveData* dst_circle = canvas_system.m_frame_data.allocate_primitive<CirclePrimitiveData>(header);
+
 				dst_circle->position = (dst_circle->position * transform.scale) + transform.position;
 				dst_circle->radius = dst_circle->radius * transform.scale;
 
-				data_it += sizeof(CirclePrimitiveData);
+				data_it += sizeof(Vadon::Render::Canvas::Circle);
 			}
 			break;
-			case CommandType::SPRITE:
+			case CommandBuffer::CommandType::SPRITE:
 			{
+				const Vadon::Render::Canvas::Sprite& src_sprite = *reinterpret_cast<const Vadon::Render::Canvas::Sprite*>(std::to_address(data_it));
+
 				// Add command
-				canvas_system.m_frame_data.add_command(PrimitiveType::SPRITE, canvas_system.m_frame_data.current_texture.srv, canvas_system.m_frame_data.current_render_state);
+				canvas_system.m_frame_data.add_command(PrimitiveType::SPRITE, src_sprite.render_state);
 
-				const SpritePrimitiveData& src_sprite = *reinterpret_cast<const SpritePrimitiveData*>(std::to_address(data_it));
-				SpritePrimitiveData* dst_sprite = canvas_system.m_frame_data.add_primitive_data(src_sprite);
+				const Vadon::Render::RHI::TextureHandle texture_handle = src_sprite.texture.is_valid() ? src_sprite.texture : canvas_system.get_fallback_texture();
+				texture_indices[0] = rhi_device.get_texture_heap_index(canvas_system.get_fallback_texture(), Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
 
-				dst_sprite->info = get_primitive_info(item_data, PrimitiveType::SPRITE, canvas_system.m_frame_data.current_material);
+				const PrimitiveHeader header = get_primitive_header(item_data, PrimitiveType::SPRITE, src_sprite.material, texture_indices);
+
+				SpritePrimitiveData* dst_sprite = canvas_system.m_frame_data.allocate_primitive<SpritePrimitiveData>(header);
+
 				dst_sprite->dimensions.position = (Vadon::Math::Vector::rotate(dst_sprite->dimensions.position, transform.rotation) * transform.scale) + transform.position;
 				dst_sprite->rotation = dst_sprite->rotation + transform.rotation;
 				dst_sprite->dimensions.size = dst_sprite->dimensions.size * transform.scale;
 
-				data_it += sizeof(SpritePrimitiveData);
-			}
-			break;
-			case CommandType::SET_TEXTURE:
-			{
-				data_it += sizeof(CommandType);
-
-				const Texture* texture_data = reinterpret_cast<const Texture*>(std::to_address(data_it));
-				canvas_system.m_frame_data.current_texture = *texture_data;
-
-				data_it += sizeof(Texture);
-			}
-			break;
-			case CommandType::SET_MATERIAL:
-			{
-				data_it += sizeof(CommandType);
-
-				const MaterialHandle* material_handle = reinterpret_cast<const MaterialHandle*>(std::to_address(data_it));
-				canvas_system.m_frame_data.current_material = *material_handle;
-
-				data_it += sizeof(MaterialHandle);
-			}
-			break;
-			case CommandType::SET_RENDER_STATE:
-			{
-				data_it += sizeof(CommandType);
-
-				const RenderState* render_state = reinterpret_cast<const RenderState*>(std::to_address(data_it));
-				canvas_system.m_frame_data.current_render_state = *render_state;
-
-				data_it += sizeof(RenderState);
+				data_it += sizeof(Vadon::Render::Canvas::Sprite);
 			}
 			break;
 			}
 		};
 
-		constexpr static auto draw_batch = +[](CanvasSystem& canvas_system, const ItemData& item_data, const BatchDrawCommand& batch_draw, const BatchData& batch_data)
+		constexpr static auto draw_batch = +[](CanvasSystem& canvas_system, Vadon::Render::RHI::Device& rhi_device, const ItemData& item_data, const BatchDrawCommand& batch_draw, const BatchData& batch_data)
 			{
 				const Transform batch_transform = Transform::combine(item_data.info.transform, batch_draw.transform);
 				auto command_it = batch_data.command_buffer.get_data().begin();
@@ -940,13 +808,15 @@ namespace Vadon::Private::Render::Canvas
 				while ((command_it != end_it) && (command_count < batch_draw.range.count))
 				{
 					const char* data_ptr = std::to_address(command_it);
-					const uint32_t command_info_uint = *reinterpret_cast<const uint32_t*>(data_ptr);
-					const CommandType current_command_type = Vadon::Utilities::to_enum<CommandType>(command_info_uint & CommandInfo::c_type_mask);
+					const CommandBuffer::CommandType current_command_type = Vadon::Utilities::to_enum<CommandBuffer::CommandType>(*data_ptr);
 
-					parse_batch_command(canvas_system, item_data, batch_transform, current_command_type, command_it);
+					command_it += sizeof(CommandBuffer::CommandType);
+					parse_batch_command(canvas_system, rhi_device, item_data, batch_transform, current_command_type, command_it);
 					++command_count;
 				}
 			};
+
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
 
 		// Gather frame data
 		PrimitiveInfo primitive_info;
@@ -965,65 +835,26 @@ namespace Vadon::Private::Render::Canvas
 				{
 					continue;
 				}
-
-				// On each item, reset the render state (material, texture, etc.)
-				reset_frame_state();
 				
 				for(auto command_buffer_it = command_buffer_data.begin(); command_buffer_it != command_buffer_data.end();)
 				{
 					const char* data_ptr = std::to_address(command_buffer_it);
-					const uint32_t command_info_uint = *reinterpret_cast<const uint32_t*>(data_ptr);
-					const CommandType current_command_type = Vadon::Utilities::to_enum<CommandType>(command_info_uint & CommandInfo::c_type_mask);
+					const CommandBuffer::CommandType current_command_type = Vadon::Utilities::to_enum<CommandBuffer::CommandType>(*data_ptr);
+					command_buffer_it += sizeof(CommandBuffer::CommandType); // Advance iterator to the command data
 					switch (current_command_type)
 					{
-					case CommandType::BATCH:
+					case CommandBuffer::CommandType::BATCH:
 					{
-						// Advance iterator to the batch data
-						command_buffer_it += sizeof(CommandType);
-
 						const BatchDrawCommand* batch_draw = reinterpret_cast<const BatchDrawCommand*>(std::to_address(command_buffer_it));
 						const BatchData& batch_data = m_batch_pool.get(batch_draw->batch);
-						draw_batch(*this, current_item_data, *batch_draw, batch_data);
+						draw_batch(*this, rhi_device, current_item_data, *batch_draw, batch_data);
 
 						command_buffer_it += sizeof(BatchDrawCommand);
 					}
 					break;
-					case CommandType::SET_TEXTURE:
-					{
-						// Advance iterator to the texture data
-						command_buffer_it += sizeof(CommandType);
-
-						const Texture* texture_data = reinterpret_cast<const Texture*>(std::to_address(command_buffer_it));
-						m_frame_data.current_texture = *texture_data;
-
-						command_buffer_it += sizeof(Texture);
-					}
-					break;
-					case CommandType::SET_MATERIAL:
-					{
-						// Advance iterator to the material data
-						command_buffer_it += sizeof(CommandType);
-
-						const MaterialHandle* material_handle = reinterpret_cast<const MaterialHandle*>(std::to_address(command_buffer_it));
-						m_frame_data.current_material = *material_handle;
-
-						command_buffer_it += sizeof(MaterialHandle);
-					}
-					break;
-					case CommandType::SET_RENDER_STATE:
-					{
-						// Advance iterator to the render state data
-						command_buffer_it += sizeof(CommandType);
-
-						const RenderState* render_state = reinterpret_cast<const RenderState*>(std::to_address(command_buffer_it));
-						m_frame_data.current_render_state = *render_state;
-
-						command_buffer_it += sizeof(RenderState);
-					}
-					break;
 					default:
 					{
-						parse_batch_command(*this, current_item_data, current_item_data.info.transform, current_command_type, command_buffer_it);
+						parse_batch_command(*this, rhi_device, current_item_data, current_item_data.info.transform, current_command_type, command_buffer_it);
 					}
 					break;
 					}
@@ -1035,7 +866,7 @@ namespace Vadon::Private::Render::Canvas
 		buffer_frame_data();
 	}
 
-	void CanvasSystem::update_layers()
+	void CanvasSystem::update_layers(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch)
 	{
 		if (m_shared_data.dirty_layers.empty() == true)
 		{
@@ -1043,29 +874,30 @@ namespace Vadon::Private::Render::Canvas
 			return;
 		}
 
-		Vadon::Render::BufferSystem& buffer_system = m_engine_core.get_system<Vadon::Render::BufferSystem>();
-
 		ShaderCanvasLayer canvas_layer_data;
-
-		Vadon::Render::BufferWriteData write_data;
-		write_data.range.count = 1;
-		write_data.data = &canvas_layer_data;
-		write_data.no_overwrite = true;
-
 		for (LayerHandle layer_handle : m_shared_data.dirty_layers)
 		{
-			write_data.range.offset = layer_handle.handle.index;
-
 			const LayerData& dirty_layer = m_layer_pool.get(layer_handle);
 			canvas_layer_data.initialize(dirty_layer);
 
-			buffer_system.buffer_data(m_layers_cbuffer, write_data);
+			Vadon::Render::CommandDataHandle layer_data_handles[1] = {};
+			layer_data_handles[0] = command_buffer.allocate_data(&canvas_layer_data, sizeof(ShaderCanvasLayer));
+
+			Vadon::Render::StreamBufferDataCommand stream_buffer_command = {};
+			stream_buffer_command.streamer = m_streamer;
+			stream_buffer_command.copy_batch = copy_batch;
+			stream_buffer_command.data_chunks = layer_data_handles;
+			stream_buffer_command.alignment = 256; // FIXME: get alignment requirement from device!
+			stream_buffer_command.destination_buffer = m_shared_data.layers_cbuffer;
+			stream_buffer_command.destination_offset = layer_handle.handle.index * sizeof(ShaderCanvasLayer);
+
+			command_buffer.stream_buffer_data(stream_buffer_command);
 		}
 
 		m_shared_data.dirty_layers.clear();
 	}
 
-	void CanvasSystem::update_materials()
+	void CanvasSystem::update_materials(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch)
 	{
 		if (m_shared_data.dirty_materials.empty() == true)
 		{
@@ -1073,22 +905,24 @@ namespace Vadon::Private::Render::Canvas
 			return;
 		}
 
-		Vadon::Render::BufferSystem& buffer_system = m_engine_core.get_system<Vadon::Render::BufferSystem>();
-
 		ShaderCanvasMaterial canvas_material;
-
-		Vadon::Render::BufferWriteData write_data;
-		write_data.range.count = 1;
-		write_data.data = &canvas_material;
-
 		for (MaterialHandle material_handle : m_shared_data.dirty_materials)
 		{
-			write_data.range.offset = material_handle.handle.index;
-
 			const MaterialData& dirty_material = m_material_pool.get(material_handle);
 			canvas_material.initialize(dirty_material);
 
-			buffer_system.buffer_data(m_material_buffer, write_data);
+			Vadon::Render::CommandDataHandle material_data_handles[1] = {};
+			material_data_handles[0] = command_buffer.allocate_data(&canvas_material, sizeof(ShaderCanvasMaterial));
+
+			Vadon::Render::StreamBufferDataCommand stream_buffer_command = {};
+			stream_buffer_command.streamer = m_streamer;
+			stream_buffer_command.copy_batch = copy_batch;
+			stream_buffer_command.data_chunks = material_data_handles;
+			stream_buffer_command.alignment = 16; // TODO: compute alignment from data type?
+			stream_buffer_command.destination_buffer = m_shared_data.materials_buffer;
+			stream_buffer_command.destination_offset = material_handle.handle.index * sizeof(ShaderCanvasMaterial);
+
+			command_buffer.stream_buffer_data(stream_buffer_command);
 		}
 
 		m_shared_data.dirty_materials.clear();
@@ -1096,57 +930,20 @@ namespace Vadon::Private::Render::Canvas
 
 	void CanvasSystem::buffer_frame_data()
 	{
-		// FIXME: should try using NO_OVERWRITE to save on buffer reallocation?
-		Vadon::Render::BufferSystem& buffer_system = m_engine_core.get_system<Vadon::Render::BufferSystem>();
+		// FIXME: we are accessing the streamer directly here!
+		// Need to find a way to delegate streaming to the command buffer, then
+		// resolve the buffer references when the draw command is dispatched (e.g create an "alias" buffer object)
+		Vadon::Render::RHI::DataBatch primitive_data_batches[2] = {};
 
-		// Buffer primitive data
-		{
-			// FIXME: utility system that handles this buffer bookkeeping for us!
-			const int32_t total_primitive_data_count = static_cast<int32_t>(m_frame_data.primitive_data.size());
+		primitive_data_batches[0] = Vadon::Render::RHI::DataBatch{ m_frame_data.primitive_data.data(), m_frame_data.primitive_data.size() };
+		primitive_data_batches[1] = Vadon::Render::RHI::DataBatch{ m_frame_data.indices.data(), m_frame_data.indices.size() * sizeof(uint32_t) };
 
-			if (total_primitive_data_count > m_primitive_buffer_info.capacity)
-			{
-				// Need to increase the primitive buffer capacity
-				m_primitive_buffer_info.capacity = total_primitive_data_count;
-				m_primitive_buffer_srv_info.num_elements = total_primitive_data_count;
+		Vadon::Render::RHI::StreamBufferDataDescription stream_buffer_command = {};
+		stream_buffer_command.batches = primitive_data_batches;
+		stream_buffer_command.alignment = 4;
 
-				if (m_primitive_buffer.is_valid() == true)
-				{
-					buffer_system.remove_buffer(m_primitive_buffer);
-					m_engine_core.get_system<Vadon::Render::ResourceSystem>().remove_srv(m_primitive_buffer_srv);
-				}
-
-				m_primitive_buffer = buffer_system.create_buffer(m_primitive_buffer_info, m_frame_data.primitive_data.data());
-				m_primitive_buffer_srv = buffer_system.create_buffer_srv(m_primitive_buffer, m_primitive_buffer_srv_info);
-			}
-			else
-			{
-				buffer_system.buffer_data(m_primitive_buffer, { .range = {.offset = 0, .count = total_primitive_data_count }, .data = m_frame_data.primitive_data.data() });
-			}
-		}
-
-		// Buffer indices
-		{
-			// FIXME: utility system that handles this buffer bookkeeping for us!
-			const int32_t total_index_count = static_cast<int32_t>(m_frame_data.indices.size());
-
-			if (total_index_count > m_index_buffer_info.capacity)
-			{
-				// Need to increase the primitive buffer capacity
-				m_index_buffer_info.capacity = total_index_count;
-
-				if (m_index_buffer.is_valid())
-				{
-					buffer_system.remove_buffer(m_index_buffer);
-				}
-
-				m_index_buffer = buffer_system.create_buffer(m_index_buffer_info, m_frame_data.indices.data());
-			}
-			else
-			{
-				buffer_system.buffer_data(m_index_buffer, { .range = {.offset = 0, .count = total_index_count }, .data = m_frame_data.indices.data() });
-			}
-		}
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+		m_frame_data.streamed_data_offset = rhi_device.stream_buffer_data(m_streamer, stream_buffer_command);
 	}
 
 	void CanvasSystem::set_item_layer_dirty(const ItemData& item)
@@ -1201,13 +998,5 @@ namespace Vadon::Private::Render::Canvas
 	LayerHandle CanvasSystem::get_layer_or_default(LayerHandle layer_handle) const
 	{
 		return layer_handle.is_valid() ? layer_handle : get_default_layer();
-	}
-
-	void CanvasSystem::reset_frame_state()
-	{
-		// Reset the material and texture
-		m_frame_data.current_material = m_default_material;
-		m_frame_data.current_texture = Texture();
-		m_frame_data.current_render_state = RenderState();
 	}
 }

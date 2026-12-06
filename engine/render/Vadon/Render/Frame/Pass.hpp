@@ -8,11 +8,15 @@
 namespace Vadon::Render
 {
 	class CommandBuffer;
+
 	using RenderPassExecution = std::function<void(CommandBuffer&)>;
+	using CopyPassExecution = std::function<void(CommandBuffer&)>;
+
+	using FrameResourceID = ::Vadon::Foundation::UUID;
 
 	struct FrameResource
 	{
-		::Vadon::Foundation::UUID uuid;
+		FrameResourceID uuid;
 		std::string label;
 
 		RHI::BufferHandle buffer;
@@ -25,19 +29,42 @@ namespace Vadon::Render
 		}
 	};
 
-	struct RenderPass
+	struct FrameGraphPass
 	{
 		::Vadon::Foundation::UUID uuid;
 		std::string label;
 
-		std::vector<::Vadon::Foundation::UUID> resources;
-		std::vector<::Vadon::Foundation::UUID> targets;
+		::Vadon::Foundation::UUID parent_uuid; // Root can be null
+
+		RenderPassExecution execution;
+	};
+
+	struct RenderPass : public FrameGraphPass
+	{
+		std::vector<FrameResourceID> resources;
+		std::vector<FrameResourceID> targets;
 
 		// TODO: queue, also metadata for when we want to dispatch (e.g early dispatch)
 
 		// TODO: anything else?
+	};
 
-		RenderPassExecution execution;
+	struct CopyPass : public FrameGraphPass
+	{
+		::Vadon::Foundation::UUID uuid;
+		std::string label;
+
+		std::vector<FrameResourceID> sources;
+		std::vector<FrameResourceID> destinations;
+
+		// TODO: queue, also metadata for when we want to dispatch (e.g early dispatch)
+
+		// TODO: anything else?
+	};
+	
+	struct CustomPass : public FrameGraphPass
+	{
+		// TODO: anything else?
 	};
 }
 #endif

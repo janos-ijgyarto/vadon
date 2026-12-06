@@ -4,6 +4,23 @@
 #include <Vadon/Render/RHI/Resource/Shader.hpp>
 namespace Vadon::Render
 {
+	struct DrawIndexBuffer
+	{
+		RHI::IndexType type = RHI::IndexType::UINT16;
+		RHI::BufferHandle buffer;
+		uint64_t offset = 0;
+
+		bool operator==(const DrawIndexBuffer& other) const
+		{
+			return (type == other.type) && (buffer == other.buffer) && (offset == other.offset);
+		}
+
+		bool operator!=(const DrawIndexBuffer& other) const
+		{
+			return (type != other.type) || (buffer != other.buffer) || (offset != other.offset);
+		}
+	};
+
 	struct DrawCommand
 	{
 		uint32_t vertex_count;
@@ -16,7 +33,7 @@ namespace Vadon::Render
 		RHI::GraphicsShaderHandle shader;
 
 		RHI::BufferHandle vertex_buffer; // TODO: allow multiple vbuffers!
-		RHI::BufferHandle index_buffer;
+		DrawIndexBuffer index_buffer;
 
 		CommandDataHandle root_constants;
 	};

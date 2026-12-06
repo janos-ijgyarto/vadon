@@ -10,10 +10,11 @@
 #include <Vadon/Private/Render/Canvas/Primitive.hpp>
 #include <Vadon/Private/Render/Canvas/Transform.hpp>
 
-#include <Vadon/Render/GraphicsAPI/Buffer/Buffer.hpp>
-#include <Vadon/Render/GraphicsAPI/Pipeline/Pipeline.hpp>
-#include <Vadon/Render/GraphicsAPI/Shader/Shader.hpp>
-#include <Vadon/Render/GraphicsAPI/Texture/Texture.hpp>
+#include <Vadon/Render/Frame/CommandBuffer.hpp>
+
+#include <Vadon/Render/RHI/Device/Streamer.hpp>
+#include <Vadon/Render/RHI/Resource/Sampler.hpp>
+#include <Vadon/Render/RHI/Resource/Shader.hpp>
 
 #include <Vadon/Utilities/Container/ObjectPool/Pool.hpp>
 
@@ -63,7 +64,9 @@ namespace Vadon::Private::Render::Canvas
 
 		CommandBuffer& get_batch_command_buffer(BatchHandle batch_handle);
 
-		void render(const RenderContext& context) override;
+		void render(const RenderContext& context, Vadon::Render::CommandBuffer& command_buffer) override;
+
+		Vadon::Render::RHI::TextureHandle get_fallback_texture() const { return m_fallback_texture; }
 	protected:
 		CanvasSystem(Vadon::Core::EngineCoreInterface& core)
 			: Vadon::Render::Canvas::CanvasSystem(core)
@@ -72,13 +75,11 @@ namespace Vadon::Private::Render::Canvas
 		bool initialize();
 		void shutdown();
 
-		void init_render_state(const RenderContext& context);
-
-		void update_shared_data();
+		void update_shared_data(Vadon::Render::CommandBuffer& command_buffer);
 		void update_frame_data(const RenderContext& context);
 
-		void update_layers();
-		void update_materials();
+		void update_layers(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch);
+		void update_materials(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch);
 		void buffer_frame_data();
 
 		void set_item_layer_dirty(const ItemData& item);
@@ -93,8 +94,16 @@ namespace Vadon::Private::Render::Canvas
 			std::vector<LayerHandle> dirty_layers;
 			std::vector<MaterialHandle> dirty_materials;
 
+			Vadon::Render::RHI::BufferHandle layers_cbuffer;
+			Vadon::Render::RHI::BufferHandle materials_buffer;
+
 			void add_dirty_layer(LayerHandle layer) { dirty_layers.push_back(layer); }
 			void add_dirty_material(MaterialHandle material) { dirty_materials.push_back(material); }
+
+			bool needs_update() const
+			{
+				return (dirty_layers.empty() == false) || (dirty_materials.empty() == false);
+			}
 
 			void clear()
 			{
@@ -108,21 +117,16 @@ namespace Vadon::Private::Render::Canvas
 		{
 			struct PrimitiveBatch
 			{
-				int32_t index_count = 0;
-				Vadon::Render::SRVHandle texture_srv;
+				uint32_t index_count = 0;
 				RenderState render_state;
 			};
 
-			std::vector<Vector4> primitive_data;
+			std::vector<char> primitive_data;
 			std::vector<uint32_t> indices;
 
-			// Replace with more generic API which can encapsulate both the draw command and other render state
-			// (resource slots, etc.)
-			// Allow introspection so compatible commands can be merged
 			std::vector<PrimitiveBatch> primitive_batches;
-			MaterialHandle current_material;
-			Texture current_texture;
-			RenderState current_render_state;
+
+			Vadon::Render::RHI::BufferOffset streamed_data_offset;
 
 			bool is_valid() const { return primitive_batches.empty() == false; }
 
@@ -130,26 +134,27 @@ namespace Vadon::Private::Render::Canvas
 			{
 				primitive_data.clear();
 				indices.clear();
-				current_material.invalidate();
 
 				primitive_batches.clear();
+
+				streamed_data_offset = Vadon::Render::RHI::BufferOffset{};
 			}
 
-			void add_command(PrimitiveType primitive_type, Vadon::Render::SRVHandle texture_srv, const RenderState& render_state);
+			void add_command(PrimitiveType primitive_type, const RenderState& render_state);
 			void add_primitive_indices(PrimitiveType primitive_type);
 
 			template<typename T>
-			T* add_primitive_data(const T& data)
+			T* allocate_primitive(const PrimitiveHeader& header)
 			{
 				const size_t prev_size = primitive_data.size();
-				const Vector4* data_ptr = (const Vector4*)&data;
-				primitive_data.insert(primitive_data.end(), data_ptr, data_ptr + (sizeof(T) / sizeof(Vector4)));
+
+				const char* header_ptr = reinterpret_cast<const char*>(&header);
+				primitive_data.insert(primitive_data.end(), header_ptr, header_ptr + sizeof(PrimitiveHeader));
+				primitive_data.insert(primitive_data.end(), sizeof(T), 0);
 				
-				return reinterpret_cast<T*>(primitive_data.data() + prev_size);
+				return reinterpret_cast<T*>(primitive_data.data() + prev_size + sizeof(PrimitiveHeader));
 			}
 		};
-
-		void reset_frame_state();
 
 		Vadon::Utilities::ObjectPool<Vadon::Render::Canvas::Batch, BatchData> m_batch_pool;
 		Vadon::Utilities::ObjectPool<Vadon::Render::Canvas::Item, ItemData> m_item_pool;
@@ -160,33 +165,18 @@ namespace Vadon::Private::Render::Canvas
 		SharedData m_shared_data;
 		FrameData m_frame_data;
 
-		// TODO: depth buffer & sorting via Z order?
-		Vadon::Render::PipelineState m_pipeline_state;
-		Vadon::Render::BlendStateHandle m_blend_disabled_state;
-		Vadon::Render::BlendStateHandle m_alpha_blend_state;
-		Vadon::Render::ShaderObject m_shader;
-
-		Vadon::Render::BufferHandle m_material_buffer;
-		Vadon::Render::SRVHandle m_material_buffer_srv;
-
-		Vadon::Render::BufferInfo m_primitive_buffer_info;
-		Vadon::Render::BufferHandle m_primitive_buffer;
-
-		Vadon::Render::BufferSRVInfo m_primitive_buffer_srv_info;
-		Vadon::Render::SRVHandle m_primitive_buffer_srv;
-
-		Vadon::Render::BufferInfo m_index_buffer_info;
-		Vadon::Render::BufferHandle m_index_buffer;
-
-		Vadon::Render::BufferHandle m_view_cbuffer;
-		Vadon::Render::BufferHandle m_layers_cbuffer;
-
 		LayerHandle m_default_layer;
 		MaterialHandle m_default_material;
 
-		Vadon::Render::TextureHandle m_default_texture;
-		Vadon::Render::SRVHandle m_default_texture_srv;
-		Vadon::Render::TextureSamplerHandle m_sampler;
+		Vadon::Render::RHI::StreamerHandle m_streamer;
+
+		Vadon::Render::RHI::TextureHandle m_fallback_texture;
+
+		Vadon::Render::RHI::SamplerHandle m_default_sampler;
+
+		// TODO: depth buffer & sorting via Z order?
+		Vadon::Render::RHI::GraphicsShaderHandle m_default_shader;
+		Vadon::Render::RHI::GraphicsShaderHandle m_default_with_transparency_shader;
 
 		friend Vadon::Private::Render::RenderSystem;
 	};

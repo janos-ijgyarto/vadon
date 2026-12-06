@@ -6,6 +6,8 @@
 
 #include <Vadon/Render/RHI/Device/Barrier.hpp>
 #include <Vadon/Render/RHI/Resource/Shader.hpp>
+
+#include <Vadon/Utilities/Debugging/Assert.hpp>
 namespace Vadon::Core
 {
 	class EngineCoreInterface;
@@ -20,18 +22,34 @@ namespace Vadon::Private::Render
 	using ComputeCommand = Vadon::Render::ComputeCommand;
 
 	using RenderPassCommand = Vadon::Render::RenderPassCommand;
+	using CopyPassCommand = Vadon::Render::CopyPassCommand;
 
 	using CommandDataHandle = Vadon::Render::CommandDataHandle;
+
+	using StreamerCopyBatch = Vadon::Render::StreamerCopyBatch;
+	using StreamBufferDataCommand = Vadon::Render::StreamBufferDataCommand;
 
 	class CommandBuffer : public Vadon::Render::CommandBuffer
 	{
 	public:
+		enum class CommandBufferState
+		{
+			IDLE,
+			RENDER_PASS,
+			COPY_PASS
+		};
+
 		enum class CommandType : uint8_t
 		{
 			DRAW,
 			COMPUTE,
-			PASS_BEGIN,
-			PASS_END,
+			RENDER_PASS_BEGIN,
+			RENDER_PASS_END,
+			COPY_PASS_BEGIN,
+			COPY_PASS_END,
+			STREAMER_COPY_BATCH,
+			STREAM_BUFFER_DATA,
+			COPY_STREAMED_DATA,
 			CLEAR_TARGETS,
 			SCISSOR,
 			VIEWPORT
@@ -41,19 +59,46 @@ namespace Vadon::Private::Render
 		{
 			READ_ONLY,
 			READ_WRITE,
-			TARGET
+			TARGET,
+			COPY_SOURCE,
+			COPY_DESTINATION
 		};
 
-		CommandBuffer(Vadon::Core::EngineCoreInterface& engine_core, Vadon::Render::RHI::CommandList& command_list);
+		CommandBuffer(Vadon::Core::EngineCoreInterface& engine_core);
 
 		CommandDataHandle allocate_data(const void* data, size_t size) override;
 
-		void compute_dispatch(const ComputeCommand& command) override { allocate_command(command, CommandType::COMPUTE); }
+		void compute_dispatch(const ComputeCommand& command) override 
+		{ 
+			VADON_ASSERT(m_state == CommandBufferState::RENDER_PASS, "Invalid state!");
+			allocate_command(command, CommandType::COMPUTE); 
+		}
 
-		void draw_command(const DrawCommand& command) override { allocate_command(command, CommandType::DRAW); }
+		void draw_command(const DrawCommand& command) override 
+		{
+			VADON_ASSERT(m_state == CommandBufferState::RENDER_PASS, "Invalid state!");
+			allocate_command(command, CommandType::DRAW); 
+		}
 
 		void begin_render_pass(const RenderPassCommand& pass) override;
-		void end_render_pass() override { internal_allocate_command(nullptr, 0, CommandType::PASS_END); }
+		void end_render_pass() override
+		{ 
+			VADON_ASSERT(m_state == CommandBufferState::RENDER_PASS, "Invalid state!");
+			internal_allocate_command(nullptr, 0, CommandType::RENDER_PASS_END);
+			m_state = CommandBufferState::IDLE;
+		}
+
+		void begin_copy_pass(const CopyPassCommand& pass) override;
+		void end_copy_pass()
+		{
+			VADON_ASSERT(m_state == CommandBufferState::COPY_PASS, "Invalid state!");
+			internal_allocate_command(nullptr, 0, CommandType::COPY_PASS_END);
+			m_state = CommandBufferState::IDLE;
+		}
+
+		StreamerCopyBatch begin_copy_batch(Vadon::Render::RHI::StreamerHandle streamer_handle) override;
+		void stream_buffer_data(const StreamBufferDataCommand& command) override;
+		void copy_streamed_data(Vadon::Render::RHI::StreamerHandle streamer_handle, StreamerCopyBatch copy_batch) override;
 
 		void clear_targets(std::span<Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles) override;
 
@@ -61,7 +106,7 @@ namespace Vadon::Private::Render
 
 		void set_viewports(std::span<Vadon::Render::Viewport> viewports) override { internal_allocate_command(viewports.data(), viewports.size_bytes(), CommandType::VIEWPORT); }
 
-		void dispatch() override;
+		void dispatch(Vadon::Render::RHI::CommandList& rhi_command_list) override;
 		void clear() override;
 	private:
 		template<typename T>
@@ -72,12 +117,15 @@ namespace Vadon::Private::Render
 
 		void internal_allocate_command(const void* data, size_t size, CommandType type);
 
+		void update_buffer_states(const Vadon::Render::CommandDataHandle& buffers, ResourceState state, std::vector<Vadon::Render::RHI::BufferBarrier>& barriers);
+		void update_texture_states(const Vadon::Render::CommandDataHandle& textures, ResourceState state, std::vector<Vadon::Render::RHI::TextureBarrier>& barriers);
+
 		Vadon::Render::RHI::BufferBarrier update_buffer_state(Vadon::Render::RHI::BufferHandle buffer_handle, ResourceState state);
 		Vadon::Render::RHI::TextureBarrier update_texture_state(Vadon::Render::RHI::TextureHandle texture_handle, ResourceState state);
 
 		Vadon::Core::EngineCoreInterface& m_engine_core;
 
-		Vadon::Render::RHI::CommandList& m_command_list;
+		CommandBufferState m_state;
 
 		std::vector<char> m_commands;
 		std::vector<char> m_data;
@@ -86,13 +134,15 @@ namespace Vadon::Private::Render
 		{
 			CommandDataHandle root_constants;
 			Vadon::Render::RHI::GraphicsShaderHandle shader;
-			Vadon::Render::RHI::BufferHandle index_buffer;
+			Vadon::Render::DrawIndexBuffer index_buffer;
 		};
 
 		GraphicsState m_last_graphics_state;
 
 		std::unordered_map<uint64_t, Vadon::Render::RHI::BufferAccessState> m_buffer_states;
 		std::unordered_map<uint64_t, Vadon::Render::RHI::TextureAccessState> m_texture_states;
+
+		std::vector<Vadon::Render::RHI::StreamerCopyBatch> m_streamer_copy_batches;
 	};
 }
 #endif

@@ -7,6 +7,11 @@
 #include <Vadon/Render/Canvas/Material.hpp>
 #include <Vadon/Render/Canvas/Primitive.hpp>
 
+namespace Vadon::Render
+{
+	class CommandBuffer;
+}
+
 namespace Vadon::Render::Canvas
 {
 	class CommandBuffer;
@@ -54,7 +59,7 @@ namespace Vadon::Render::Canvas
 		// TODO: add separate function to just process a set of layers into a list of graphics commands
 		// Can then draw them to a provided context (camera + viewports)
 
-		virtual void render(const RenderContext& context) = 0;
+		virtual void render(const RenderContext& context, Vadon::Render::CommandBuffer& command_buffer) = 0;
 	protected:
 		CanvasSystem(Core::EngineCoreInterface& core)
 			: System(core)

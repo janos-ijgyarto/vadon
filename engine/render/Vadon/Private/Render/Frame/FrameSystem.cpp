@@ -8,115 +8,316 @@
 
 #include <algorithm>
 
-namespace Vadon::Private::Render
+namespace 
 {
-	FrameGraphHandle FrameSystem::create_graph(const FrameGraphInfo& graph_info)
+	bool is_new_frame_graph_node_valid(const Vadon::Private::Render::FrameGraph& graph, const ::Vadon::Foundation::UUID new_node_uuid, const ::Vadon::Foundation::UUID parent_uuid)
 	{
-		FrameGraphHandle graph_handle;
-
-		// TODO: find ways to parallelize!
-		// For now, we just execute passes one after the other, but we use the pass metadata to track
-		// what barriers, sync, etc. is needed
-
-		// We also validate that all passes reference resources that were declared
-		for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
+		if (graph.nodes.empty() == false)
 		{
-			for (const ::Vadon::Foundation::UUID& current_pass_res_id : current_pass.resources)
+			if (graph.find_node(new_node_uuid) != nullptr)
 			{
-				if (graph_info.find_resource(current_pass_res_id) == nullptr)
-				{
-					VADON_ERROR("Pass is using resource ID that is not in global resource list!");
-					return graph_handle;
-				}
+				return false;
 			}
 
-			for (const ::Vadon::Foundation::UUID& current_pass_target_id : current_pass.targets)
+			if (graph.find_node(parent_uuid) == nullptr)
 			{
-				if (graph_info.find_resource(current_pass_target_id) == nullptr)
-				{
-					VADON_ERROR("Pass is using target ID that is not in global resource list!");
-					return graph_handle;
-				}
+				return false;
 			}
-
-			// TODO: also validate that it's not simultaneously using a pass as a target!
 		}
-
-		FrameGraphHandle new_graph_handle = m_graph_pool.add();
-		FrameGraph& new_frame_graph = m_graph_pool.get(new_graph_handle);
-
-		// Store the node data
-		new_frame_graph.nodes.reserve(graph_info.passes.size());
-		for (const Vadon::Render::RenderPass& current_pass : graph_info.passes)
+		else
 		{
-			new_frame_graph.nodes.emplace_back(FrameGraphNode{ current_pass });
+			if (parent_uuid.is_valid() == true)
+			{
+				return false;
+			}
 		}
 
-		new_frame_graph.resources = graph_info.resources;
-
-		return new_graph_handle;
+		return new_node_uuid.is_valid();
 	}
 
-	void FrameSystem::execute_graph(FrameGraphHandle graph_handle, Vadon::Render::RHI::CommandList& command_list)
+	void execute_frame_graph_node_recursive(const Vadon::Private::Render::FrameGraph& graph, Vadon::Private::Render::FrameGraphNode* node, Vadon::Render::CommandBuffer& command_buffer)
 	{
-		const FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+		node->execute(graph, command_buffer);
 
-		Vadon::Render::CommandBuffer* command_buffer = new CommandBuffer(m_engine_core, command_list);
+		for (Vadon::Private::Render::FrameGraphNode* current_child : node->children)
+		{
+			execute_frame_graph_node_recursive(graph, current_child, command_buffer);
+		}
+	}
+}
 
+namespace Vadon::Private::Render
+{
+	void RenderPassNode::execute(const FrameGraph& graph, Vadon::Render::CommandBuffer& command_buffer)
+	{
 		std::vector<Vadon::Render::RHI::BufferHandle> input_buffers;
 		std::vector<Vadon::Render::RHI::TextureHandle> input_textures;
 		std::vector<Vadon::Render::RHI::TextureHandle> targets;
 
-		for (const FrameGraphNode& current_node : frame_graph.nodes)
+		for (const ::Vadon::Foundation::UUID& resource_uuid : pass.resources)
 		{
-			input_buffers.clear();
-			input_textures.clear();
-			targets.clear();
-
-			for (const ::Vadon::Foundation::UUID& resource_uuid : current_node.pass.resources)
+			const Vadon::Render::FrameResource* current_resource = graph.find_resource(resource_uuid);
+			if (current_resource->is_valid() == true)
 			{
-				const Vadon::Render::FrameResource* current_resource = frame_graph.find_resource(resource_uuid);
-				if (current_resource->is_valid() == true)
+				if (current_resource->buffer.is_valid() == true)
 				{
-					if (current_resource->buffer.is_valid() == true)
-					{
-						input_buffers.push_back(current_resource->buffer);
-					}
-					else
-					{
-						input_textures.push_back(current_resource->texture);
-					}
+					input_buffers.push_back(current_resource->buffer);
+				}
+				else
+				{
+					input_textures.push_back(current_resource->texture);
 				}
 			}
-
-			for (const ::Vadon::Foundation::UUID& target_uuid : current_node.pass.targets)
-			{
-				const Vadon::Render::FrameResource* current_target = frame_graph.find_resource(target_uuid);
-				if (current_target->texture.is_valid() == true)
-				{
-					targets.push_back(current_target->texture);
-				}
-			}
-
-			Vadon::Render::RenderPassCommand pass_command = {};
-			pass_command.input_buffers = input_buffers;
-			pass_command.input_textures = input_textures;
-			pass_command.targets = targets;
-
-			command_buffer->begin_render_pass(pass_command);
-
-			current_node.pass.execution(*command_buffer);
-
-			command_buffer->end_render_pass();
 		}
 
-		command_buffer->dispatch();
-		command_buffer->clear();
+		for (const ::Vadon::Foundation::UUID& target_uuid : pass.targets)
+		{
+			const Vadon::Render::FrameResource* current_target = graph.find_resource(target_uuid);
+			if (current_target->texture.is_valid() == true)
+			{
+				targets.push_back(current_target->texture);
+			}
+		}
+
+		Vadon::Render::RenderPassCommand pass_command = {};
+		pass_command.input_buffers = input_buffers;
+		pass_command.input_textures = input_textures;
+		pass_command.targets = targets;
+
+		command_buffer.begin_render_pass(pass_command);
+
+		pass.execution(command_buffer);
+
+		command_buffer.end_render_pass();
+	}
+
+	void CopyPassNode::execute(const FrameGraph& graph, Vadon::Render::CommandBuffer& command_buffer)
+	{
+		std::vector<Vadon::Render::RHI::BufferHandle> source_buffers;
+		std::vector<Vadon::Render::RHI::TextureHandle> source_textures;
+
+		for (const FrameResourceID& source_uuid : pass.sources)
+		{
+			const Vadon::Render::FrameResource* current_source = graph.find_resource(source_uuid);
+			if (current_source->is_valid() == true)
+			{
+				if (current_source->buffer.is_valid() == true)
+				{
+					source_buffers.push_back(current_source->buffer);
+				}
+				else
+				{
+					source_textures.push_back(current_source->texture);
+				}
+			}
+		}
+
+		std::vector<Vadon::Render::RHI::BufferHandle> destination_buffers;
+		std::vector<Vadon::Render::RHI::TextureHandle> destination_textures;
+
+		for (const FrameResourceID& destination_uuid : pass.destinations)
+		{
+			const Vadon::Render::FrameResource* current_destination = graph.find_resource(destination_uuid);
+			if (current_destination->is_valid() == true)
+			{
+				if (current_destination->buffer.is_valid() == true)
+				{
+					destination_buffers.push_back(current_destination->buffer);
+				}
+				else
+				{
+					destination_textures.push_back(current_destination->texture);
+				}
+			}
+		}
+
+		CopyPassCommand pass_command = {};
+		pass_command.source_buffers = source_buffers;
+		pass_command.source_textures = source_textures;
+		pass_command.destination_buffers = destination_buffers;
+		pass_command.destination_textures = destination_textures;
+
+		command_buffer.begin_copy_pass(pass_command);
+
+		pass.execution(command_buffer);
+
+		command_buffer.end_copy_pass();
+	}
+
+	void CustomPassNode::execute(const FrameGraph& /*graph*/, Vadon::Render::CommandBuffer& command_buffer)
+	{
+		pass.execution(command_buffer);
+	}
+
+	FrameGraphHandle FrameSystem::create_graph(const FrameGraphInfo& graph_info)
+	{
+		FrameGraphHandle graph_handle;
+
+		FrameGraphHandle new_graph_handle = m_graph_pool.add();
+		FrameGraph& new_frame_graph = m_graph_pool.get(new_graph_handle);
+
+		new_frame_graph.info = graph_info;
+
+		return new_graph_handle;
+	}
+
+	void FrameSystem::add_graph_resource(FrameGraphHandle graph_handle, const FrameResource& resource)
+	{
+		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+		if (frame_graph.find_resource(resource.uuid) != nullptr)
+		{
+			VADON_ERROR("Resource already added!");
+			return;
+		}
+
+		frame_graph.resources.push_back(resource);
+	}
+
+	FrameResource FrameSystem::find_graph_resource(FrameGraphHandle graph_handle, const FrameResourceID& resource_id) const
+	{
+		const FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+
+		const FrameResource* resource = frame_graph.find_resource(resource_id);
+		if (resource != nullptr)
+		{
+			return *resource;
+		}
+
+		return FrameResource();
+	}
+
+	void FrameSystem::add_graph_render_pass(FrameGraphHandle graph_handle, const RenderPass& render_pass)
+	{
+		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+
+		// First check if the node can be added
+		if (is_new_frame_graph_node_valid(frame_graph, render_pass.uuid, render_pass.parent_uuid) == false)
+		{
+			VADON_ERROR("Invalid pass data!");
+			return;
+		}
+
+		// Ensure the referenced resources are valid
+		for (const ::Vadon::Foundation::UUID& current_pass_res_id : render_pass.resources)
+		{
+			if (frame_graph.find_resource(current_pass_res_id) == nullptr)
+			{
+				VADON_ERROR("Pass is using resource ID that is not in global resource list!");
+				return;
+			}
+		}
+
+		for (const ::Vadon::Foundation::UUID& current_pass_target_id : render_pass.targets)
+		{
+			if (frame_graph.find_resource(current_pass_target_id) == nullptr)
+			{
+				VADON_ERROR("Pass is using target ID that is not in global resource list!");
+				return;
+			}
+		}
+
+		// TODO: also validate that it's not simultaneously using a source as a target!
+
+		RenderPassNode* new_node = new RenderPassNode();
+		new_node->pass = render_pass;
+
+		if (render_pass.parent_uuid.is_valid() == true)
+		{
+			FrameGraphNode* parent_node = frame_graph.find_node(render_pass.parent_uuid);
+			parent_node->children.push_back(new_node);
+		}
+
+		frame_graph.nodes.push_back(new_node);
+	}
+
+	void FrameSystem::add_graph_copy_pass(FrameGraphHandle graph_handle, const CopyPass& copy_pass)
+	{
+		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+
+		// First check if the node can be added
+		if (is_new_frame_graph_node_valid(frame_graph, copy_pass.uuid, copy_pass.parent_uuid) == false)
+		{
+			VADON_ERROR("Invalid pass data!");
+			return;
+		}
+
+		// Ensure the referenced resources are valid
+		for (const ::Vadon::Foundation::UUID& current_source_id : copy_pass.sources)
+		{
+			if (frame_graph.find_resource(current_source_id) == nullptr)
+			{
+				VADON_ERROR("Pass is using source ID that is not in global resource list!");
+				return;
+			}
+		}
+
+		for (const ::Vadon::Foundation::UUID& current_destination_id : copy_pass.destinations)
+		{
+			if (frame_graph.find_resource(current_destination_id) == nullptr)
+			{
+				VADON_ERROR("Pass is using destination ID that is not in global resource list!");
+				return;
+			}
+		}
+
+		// TODO: also validate that it's not simultaneously using a source as a destination!
+		
+		CopyPassNode* new_node = new CopyPassNode();
+		new_node->pass = copy_pass;
+
+		if (copy_pass.parent_uuid.is_valid() == true)
+		{
+			FrameGraphNode* parent_node = frame_graph.find_node(copy_pass.parent_uuid);
+			parent_node->children.push_back(new_node);
+		}
+
+		frame_graph.nodes.push_back(new_node);
+	}
+
+	void FrameSystem::add_graph_custom_pass(FrameGraphHandle graph_handle, const CustomPass& custom_pass)
+	{
+		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+
+		// First check if the node can be added
+		if (is_new_frame_graph_node_valid(frame_graph, custom_pass.uuid, custom_pass.parent_uuid) == false)
+		{
+			VADON_ERROR("Invalid pass data!");
+			return;
+		}
+
+		CustomPassNode* new_node = new CustomPassNode();
+		new_node->pass = custom_pass;
+
+		if (custom_pass.parent_uuid.is_valid() == true)
+		{
+			FrameGraphNode* parent_node = frame_graph.find_node(custom_pass.parent_uuid);
+			parent_node->children.push_back(new_node);
+		}
+
+		frame_graph.nodes.push_back(new_node);
+	}
+
+	void FrameSystem::execute_graph(FrameGraphHandle graph_handle, Vadon::Render::CommandBuffer& command_buffer)
+	{
+		const FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+
+		if (frame_graph.nodes.empty() == true)
+		{
+			return;
+		}
+
+		FrameGraphNode* root_node = frame_graph.nodes.front();
+		execute_frame_graph_node_recursive(frame_graph, root_node, command_buffer);
 	}
 
 	void FrameSystem::remove_graph(FrameGraphHandle graph_handle)
 	{
 		m_graph_pool.remove(graph_handle);
+	}
+
+	Vadon::Render::CommandBuffer* FrameSystem::create_command_buffer() const
+	{
+		return new CommandBuffer(m_engine_core);
 	}
 
 	FrameSystem::FrameSystem(Vadon::Core::EngineCoreInterface& core)

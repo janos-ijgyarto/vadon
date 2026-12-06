@@ -74,12 +74,6 @@ namespace Vadon::Render::RHI
 		uint32_t base_instance;
 	};
 
-	enum class IndexType
-	{
-		UINT16,
-		UINT32
-	};
-
 	struct SetRootConstantsDescription 
 	{
 		uint32_t root_constant_index;

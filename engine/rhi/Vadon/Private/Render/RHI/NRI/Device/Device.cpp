@@ -1,5 +1,7 @@
 #include <Vadon/Private/Render/RHI/NRI/Device/Device.hpp>
 
+#include <Vadon/Private/Render/RHI/Common.hpp>
+
 #include <Vadon/Private/Render/RHI/NRI/Common.hpp>
 #include <Vadon/Private/Render/RHI/NRI/Device/Allocator.hpp>
 #include <Vadon/Private/Render/RHI/NRI/Resource/CommandList.hpp>
@@ -261,6 +263,44 @@ namespace
 		{ Vadon::Render::RHI::RasterizerCullMode::BACK, nri::CullMode::BACK }
 	});
 
+	constexpr auto c_nri_access_flags_mapping = Vadon::Utilities::create_bit_flag_mapping<Vadon::Render::RHI::AccessFlags, nri::AccessBits>({
+		{ Vadon::Render::RHI::AccessFlags::INDEX_BUFFER, nri::AccessBits::INDEX_BUFFER },
+		{ Vadon::Render::RHI::AccessFlags::VERTEX_BUFFER, nri::AccessBits::VERTEX_BUFFER },
+		{ Vadon::Render::RHI::AccessFlags::CONSTANT_BUFFER, nri::AccessBits::CONSTANT_BUFFER },
+		{ Vadon::Render::RHI::AccessFlags::RENDER_TARGET_READ, nri::AccessBits::COLOR_ATTACHMENT_READ },
+		{ Vadon::Render::RHI::AccessFlags::RENDER_TARGET_WRITE, nri::AccessBits::COLOR_ATTACHMENT_WRITE },
+		{ Vadon::Render::RHI::AccessFlags::DEPTH_STENCIL_READ, nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_READ },
+		{ Vadon::Render::RHI::AccessFlags::DEPTH_STENCIL_WRITE, nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE },
+		{ Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE },
+		{ Vadon::Render::RHI::AccessFlags::READ_WRITE_RESOURCE, nri::AccessBits::SHADER_RESOURCE_STORAGE },
+		{ Vadon::Render::RHI::AccessFlags::COPY_SOURCE, nri::AccessBits::COPY_SOURCE },
+		{ Vadon::Render::RHI::AccessFlags::COPY_DESTINATION, nri::AccessBits::COPY_DESTINATION },
+		{ Vadon::Render::RHI::AccessFlags::HOST_READ, nri::AccessBits::HOST_READ },
+		{ Vadon::Render::RHI::AccessFlags::HOST_WRITE, nri::AccessBits::HOST_WRITE }
+	});
+
+	constexpr auto c_nri_plane_bits_mapping = Vadon::Utilities::create_bit_flag_mapping<Vadon::Render::RHI::PlaneFlags, nri::PlaneBits>({
+		{ Vadon::Render::RHI::PlaneFlags::NONE, nri::PlaneBits::NONE },
+		{ Vadon::Render::RHI::PlaneFlags::COLOR, nri::PlaneBits::COLOR },
+		{ Vadon::Render::RHI::PlaneFlags::DEPTH, nri::PlaneBits::DEPTH },
+		{ Vadon::Render::RHI::PlaneFlags::STENCIL, nri::PlaneBits::STENCIL }
+	});
+
+	constexpr auto c_nri_layout_mapping = Vadon::Utilities::create_constexpr_map<Vadon::Render::RHI::ResourceLayout, nri::Layout>({
+		{ Vadon::Render::RHI::ResourceLayout::UNDEFINED, nri::Layout::UNDEFINED },
+		{ Vadon::Render::RHI::ResourceLayout::GENERAL, nri::Layout::GENERAL },
+		{ Vadon::Render::RHI::ResourceLayout::PRESENT, nri::Layout::PRESENT },
+		{ Vadon::Render::RHI::ResourceLayout::RENDER_TARGET, nri::Layout::COLOR_ATTACHMENT },
+		{ Vadon::Render::RHI::ResourceLayout::DEPTH_STENCIL, nri::Layout::DEPTH_STENCIL_ATTACHMENT },
+		{ Vadon::Render::RHI::ResourceLayout::DEPTH_READONLY_AND_STENCIL, nri::Layout::DEPTH_READONLY_STENCIL_ATTACHMENT },
+		{ Vadon::Render::RHI::ResourceLayout::DEPTH_AND_STENCIL_READONLY, nri::Layout::DEPTH_ATTACHMENT_STENCIL_READONLY },
+		{ Vadon::Render::RHI::ResourceLayout::DEPTH_STENCIL_READONLY, nri::Layout::DEPTH_STENCIL_READONLY },
+		{ Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE },
+		{ Vadon::Render::RHI::ResourceLayout::READ_WRITE_RESOURCE, nri::Layout::SHADER_RESOURCE_STORAGE },
+		{ Vadon::Render::RHI::ResourceLayout::COPY_SOURCE, nri::Layout::COPY_SOURCE },
+		{ Vadon::Render::RHI::ResourceLayout::COPY_DESTINATION, nri::Layout::COPY_DESTINATION }
+	});
+
 	struct NRIInterface
 	{
 		nri::CoreInterface core;
@@ -404,37 +444,6 @@ namespace
 		return nri_desc;
 	}
 
-	struct DescriptorSlotPool
-	{
-		std::vector<uint32_t> free_list;
-		uint32_t slot_count = 0;
-
-		uint32_t get_new_slot()
-		{
-			uint32_t slot_index = 0;
-			if (free_list.empty() == false)
-			{
-				slot_index = free_list.back();
-				free_list.pop_back();
-			}
-			else
-			{
-				slot_index = slot_count;
-			}
-
-			++slot_count;
-			return slot_index;
-		}
-
-		void return_slot(uint32_t slot_index)
-		{
-			VADON_ASSERT(std::find(free_list.begin(), free_list.end(), slot_index) == free_list.end(), "Slot already in free list!");
-
-			free_list.push_back(slot_index);
-			--slot_count;
-		}
-	};
-
 	struct NRIDescriptor
 	{
 		nri::Descriptor* nri_descriptor = nullptr;
@@ -442,7 +451,7 @@ namespace
 
 		bool is_valid() const { return nri_descriptor != nullptr; }
 
-		void destroy(nri::CoreInterface& core, DescriptorSlotPool& descriptor_pool)
+		void destroy(nri::CoreInterface& core, Vadon::Private::Render::RHI::ObjectPoolFreeList& descriptor_pool)
 		{
 			if (is_valid() == true)
 			{
@@ -460,7 +469,7 @@ namespace
 		std::span<nri::WriteResourceDescriptorsDesc> descriptors;
 		uint32_t active_count = 0;
 
-		void add_descriptor(NRIDescriptor& descriptor, DescriptorSlotPool& descriptor_pool)
+		void add_descriptor(NRIDescriptor& descriptor, Vadon::Private::Render::RHI::ObjectPoolFreeList& descriptor_pool)
 		{
 			if (descriptor.is_valid() == false)
 			{
@@ -485,12 +494,24 @@ namespace
 		}
 	};
 
+	struct NRIBufferDescriptor
+	{
+		NRIDescriptor srv;
+		NRIDescriptor uav;
+
+		void destroy(nri::CoreInterface& core, Vadon::Private::Render::RHI::ObjectPoolFreeList& descriptor_pool)
+		{
+			srv.destroy(core, descriptor_pool);
+			uav.destroy(core, descriptor_pool);
+		}
+	};
+
 	struct NRIBuffer
 	{
 		Vadon::Render::RHI::BufferDescription description;
 		nri::Buffer* nri_buffer;
-		NRIDescriptor nri_srv;
-		NRIDescriptor nri_uav;
+		uint32_t memory_slot;
+		NRIBufferDescriptor buffer_descriptor;
 
 		Vadon::Render::RHI::BufferAccessState access_state;
 
@@ -574,7 +595,7 @@ namespace
 
 		bool is_valid() const { return descriptor.is_valid(); }
 
-		void destroy(nri::CoreInterface& core, DescriptorSlotPool& descriptor_pool)
+		void destroy(nri::CoreInterface& core, Vadon::Private::Render::RHI::ObjectPoolFreeList& descriptor_pool)
 		{
 			descriptor.destroy(core, descriptor_pool);
 		}
@@ -584,6 +605,7 @@ namespace
 	{
 		Vadon::Render::RHI::TextureDescription description;
 		nri::Texture* nri_texture;
+		uint32_t memory_slot;
 		NRITextureDescriptor nri_srv;
 		NRITextureDescriptor nri_uav;
 		NRITextureDescriptor nri_rtv;
@@ -595,12 +617,72 @@ namespace
 		Vadon::Render::RHI::TextureAccessState access_state;
 	};
 
+	struct NRIMemoryPool
+	{
+		std::vector<nri::Memory*> nri_allocations;
+		Vadon::Private::Render::RHI::ObjectPoolFreeList slot_pool;
+
+		uint32_t add_allocation(nri::Memory* allocation)
+		{
+			VADON_ASSERT(allocation != nullptr, "Invalid allocation!");
+
+			const uint32_t allocation_slot = slot_pool.get_new_slot();
+			if (allocation_slot >= static_cast<uint32_t>(nri_allocations.size()))
+			{
+				VADON_ASSERT(allocation_slot == static_cast<uint32_t>(nri_allocations.size()), "Added slot beyond current size!");
+				nri_allocations.push_back(allocation);
+			}
+			else
+			{
+				VADON_ASSERT(nri_allocations[allocation_slot] == nullptr, "Invalid slot!");
+				nri_allocations[allocation_slot] = allocation;
+			}
+
+			return allocation_slot;
+		}
+
+		void deallocate_slot(nri::CoreInterface& core, uint32_t slot_index)
+		{
+			VADON_ASSERT(nri_allocations[slot_index] != nullptr, "Invalid slot!");
+			slot_pool.return_slot(slot_index);
+
+			core.FreeMemory(nri_allocations[slot_index]);
+			nri_allocations[slot_index] = nullptr;
+		}
+
+		uint32_t allocate_buffer(nri::HelperInterface& helper, nri::Device& device, nri::Buffer* nri_buffer, nri::MemoryLocation memory_location)
+		{
+			nri::ResourceGroupDesc resource_group_desc = {};
+			resource_group_desc.memoryLocation = memory_location;
+			resource_group_desc.bufferNum = 1;
+			resource_group_desc.buffers = &nri_buffer;
+
+			nri::Memory* nri_memory = nullptr;
+			NRI_ABORT_ON_FAILURE(helper.AllocateAndBindMemory(device, resource_group_desc, &nri_memory));
+
+			return add_allocation(nri_memory);
+		}
+
+		uint32_t allocate_texture(nri::HelperInterface& helper, nri::Device& device, nri::Texture* nri_texture, nri::MemoryLocation memory_location)
+		{
+			nri::ResourceGroupDesc resource_group_desc = {};
+			resource_group_desc.memoryLocation = memory_location;
+			resource_group_desc.textureNum = 1;
+			resource_group_desc.textures = &nri_texture;
+
+			nri::Memory* nri_memory = nullptr;
+			NRI_ABORT_ON_FAILURE(helper.AllocateAndBindMemory(device, resource_group_desc, &nri_memory));
+
+			return add_allocation(nri_memory);
+		}
+	};
+
 	struct NRIDescriptorHeap
 	{
 		nri::DescriptorHeap* nri_descriptor_heap = nullptr;
 
-		DescriptorSlotPool resource_pool;
-		DescriptorSlotPool sampler_pool;
+		Vadon::Private::Render::RHI::ObjectPoolFreeList resource_pool;
+		Vadon::Private::Render::RHI::ObjectPoolFreeList sampler_pool;
 	};
 
 	struct NRISwapChainCreateTexture
@@ -624,6 +706,7 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Queue* m_graphics_queue;
 
 		NRIDescriptorHeap m_descriptor_heap;
+		NRIMemoryPool m_memory_pool;
 
 		nri::PipelineLayout* m_shared_layout;
 
@@ -738,6 +821,86 @@ namespace Vadon::Private::Render::RHI::NRI
 			return nri_queue;
 		}
 
+		uint32_t allocate_buffer(nri::Buffer* nri_buffer, nri::MemoryLocation memory_location)
+		{
+			return m_memory_pool.allocate_buffer(m_nri_interface.helper, *m_device, nri_buffer, memory_location);
+		}
+
+		uint32_t allocate_texture(nri::Texture* nri_texture, nri::MemoryLocation memory_location)
+		{
+			return m_memory_pool.allocate_texture(m_nri_interface.helper, *m_device, nri_texture, memory_location);
+		}
+
+		void deallocate_resource(uint32_t slot_index)
+		{
+			m_memory_pool.deallocate_slot(m_nri_interface.core, slot_index);
+		}
+
+		NRIBufferDescriptor create_buffer_descriptor(const BufferDescription& description, nri::Buffer* nri_buffer)
+		{
+			NRIBufferDescriptor descriptor = {};
+
+			nri::BufferViewDesc nri_view_desc = {};
+			nri_view_desc.buffer = nri_buffer;
+			nri_view_desc.offset = 0; // TODO: allow offset?
+			nri_view_desc.size = description.size;
+
+			if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE) == true)
+			{
+				if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::STRUCTURED) == true)
+				{
+					nri_view_desc.type = nri::BufferView::STRUCTURED_BUFFER;
+					nri_view_desc.structureStride = description.structure_byte_stride;
+				}
+				else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS) == true)
+				{
+					nri_view_desc.type = nri::BufferView::BYTE_ADDRESS_BUFFER;
+				}
+				else
+				{
+					nri_view_desc.type = nri::BufferView::BUFFER;
+					nri_view_desc.format = c_nri_format_mapping.at(description.format);
+				}
+
+				NRI_ABORT_ON_FAILURE(m_nri_interface.core.CreateBufferView(nri_view_desc, descriptor.srv.nri_descriptor));
+			}
+			else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::CONSTANT) == true)
+			{
+				nri_view_desc.type = nri::BufferView::CONSTANT_BUFFER;
+				NRI_ABORT_ON_FAILURE(m_nri_interface.core.CreateBufferView(nri_view_desc, descriptor.srv.nri_descriptor));
+			}
+
+			if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::READ_WRITE) == true)
+			{
+				if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::STRUCTURED) == true)
+				{
+					nri_view_desc.type = nri::BufferView::STORAGE_STRUCTURED_BUFFER;
+					nri_view_desc.structureStride = description.structure_byte_stride;
+				}
+				else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS) == true)
+				{
+					nri_view_desc.type = nri::BufferView::STORAGE_BYTE_ADDRESS_BUFFER;
+				}
+				else
+				{
+					nri_view_desc.type = nri::BufferView::STORAGE_BUFFER;
+					nri_view_desc.format = c_nri_format_mapping.at(description.format);
+				}
+				NRI_ABORT_ON_FAILURE(m_nri_interface.core.CreateBufferView(nri_view_desc, descriptor.uav.nri_descriptor));
+			}
+
+			nri::WriteResourceDescriptorsDesc resources[2] = {};
+			NRIWriteResourceDescriptorHelper descriptor_helper;
+			descriptor_helper.descriptors = resources;
+
+			descriptor_helper.add_descriptor(descriptor.srv, m_descriptor_heap.resource_pool);
+			descriptor_helper.add_descriptor(descriptor.uav, m_descriptor_heap.resource_pool);
+
+			descriptor_helper.write_descriptors(m_nri_interface.descriptor_heap, *m_descriptor_heap.nri_descriptor_heap);
+
+			return descriptor;
+		}
+
 		BufferHandle get_streamer_buffer(StreamerHandle streamer_handle, NRIStreamer& streamer, nri::Buffer* nri_buffer)
 		{
 			if (streamer.buffer.is_valid() == true)
@@ -755,6 +918,11 @@ namespace Vadon::Private::Render::RHI::NRI
 			NRIBuffer& new_streamer_buffer = m_buffers.get(new_buffer_handle);
 			new_streamer_buffer.nri_buffer = nri_buffer;
 			new_streamer_buffer.streamer = streamer_handle;
+
+			BufferDescription streamer_buffer_desc = streamer.description.dynamic_buffer_description;
+			streamer_buffer_desc.size = nri::WHOLE_SIZE; // Ensure the view is for the whole buffer
+
+			new_streamer_buffer.buffer_descriptor = create_buffer_descriptor(streamer_buffer_desc, nri_buffer);
 
 			if (streamer.buffer.is_valid() == true)
 			{
@@ -874,74 +1042,36 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Buffer* nri_buffer = nullptr;
 		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateBuffer(*m_internal->m_device, nri_desc, nri_buffer));
 
-		NRIDescriptor buffer_srv = {};
-		NRIDescriptor buffer_uav = {};
+		// FIXME: THIS IS BAD, ideally we should create and allocate in bulk
+		// but we'll deal with that later...		
+		const uint32_t buffer_memory_slot = m_internal->allocate_buffer(nri_buffer, nri::MemoryLocation::DEVICE); // FIXME: assume DEVICE for now, use streamer for upload
 
-		nri::BufferViewDesc nri_view_desc = {};
-		nri_view_desc.buffer = nri_buffer;
-		nri_view_desc.size = nri_desc.size;
-
-		if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE) == true)
-		{
-			if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::STRUCTURED) == true)
-			{
-				nri_view_desc.type = nri::BufferView::STRUCTURED_BUFFER;
-				nri_view_desc.structureStride = description.structure_byte_stride;
-			}
-			else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS) == true)
-			{
-				nri_view_desc.type = nri::BufferView::BYTE_ADDRESS_BUFFER;
-			}
-			else
-			{
-				nri_view_desc.type = nri::BufferView::BUFFER;
-				nri_view_desc.format = c_nri_format_mapping.at(description.format);
-			}
-			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateBufferView(nri_view_desc, buffer_srv.nri_descriptor));
-		}
-		else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::CONSTANT) == true)
-		{
-			nri_view_desc.type = nri::BufferView::CONSTANT_BUFFER;
-			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateBufferView(nri_view_desc, buffer_srv.nri_descriptor));
-		}
-
-		if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::READ_WRITE) == true)
-		{
-			if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::STRUCTURED) == true)
-			{
-				nri_view_desc.type = nri::BufferView::STORAGE_STRUCTURED_BUFFER;
-				nri_view_desc.structureStride = description.structure_byte_stride;
-			}
-			else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS) == true)
-			{
-				nri_view_desc.type = nri::BufferView::STORAGE_BYTE_ADDRESS_BUFFER;
-			}
-			else
-			{
-				nri_view_desc.type = nri::BufferView::STORAGE_BUFFER;
-				nri_view_desc.format = c_nri_format_mapping.at(description.format);
-			}
-			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateBufferView(nri_view_desc, buffer_uav.nri_descriptor));
-		}
-
-		nri::WriteResourceDescriptorsDesc resources[2] = {};
-		NRIWriteResourceDescriptorHelper descriptor_helper;
-		descriptor_helper.descriptors = resources;
-
-		descriptor_helper.add_descriptor(buffer_srv, m_internal->m_descriptor_heap.resource_pool);
-		descriptor_helper.add_descriptor(buffer_uav, m_internal->m_descriptor_heap.resource_pool);
-
-		descriptor_helper.write_descriptors(m_internal->m_nri_interface.descriptor_heap, *m_internal->m_descriptor_heap.nri_descriptor_heap);
+		NRIBufferDescriptor buffer_descriptor = m_internal->create_buffer_descriptor(description, nri_buffer);
 
 		BufferHandle new_buffer_handle = m_internal->m_buffers.add();
 		NRIBuffer& new_buffer = m_internal->m_buffers.get(new_buffer_handle);
 
 		new_buffer.description = description;
 		new_buffer.nri_buffer = nri_buffer;
-		new_buffer.nri_srv = buffer_srv;
-		new_buffer.nri_uav = buffer_uav;
+		new_buffer.memory_slot = buffer_memory_slot;
+		new_buffer.buffer_descriptor = buffer_descriptor;
 
 		return new_buffer_handle;
+	}
+
+	uint32_t Device::get_buffer_heap_index(BufferHandle buffer_handle, BufferUsage usage) const
+	{
+		const NRIBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
+		if (Vadon::Utilities::enum_has_any_flag(usage, BufferUsage::SHADER_RESOURCE | BufferUsage::CONSTANT) == true)
+		{
+			return buffer.buffer_descriptor.srv.heap_index;
+		}
+		if (Vadon::Utilities::enum_has_any_flag(usage, BufferUsage::READ_WRITE) == true)
+		{
+			return buffer.buffer_descriptor.uav.heap_index;
+		}
+
+		return 0;
 	}
 
 	BufferAccessState Device::get_buffer_access_state(BufferHandle buffer_handle) const
@@ -959,13 +1089,19 @@ namespace Vadon::Private::Render::RHI::NRI
 	void Device::remove_buffer(BufferHandle buffer_handle)
 	{
 		NRIBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
+		if (buffer.streamer.is_valid() == true)
+		{
+			VADON_ERROR("Cannot directly remove a streamer buffer!");
+			return;
+		}
 
-		buffer.nri_srv.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
-		buffer.nri_uav.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
+		buffer.buffer_descriptor.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
 
 		m_internal->m_nri_interface.core.DestroyBuffer(buffer.nri_buffer);
 
 		buffer.nri_buffer = nullptr;
+
+		m_internal->deallocate_resource(buffer.memory_slot);
 
 		m_internal->m_buffers.remove(buffer_handle);
 	}
@@ -1045,6 +1181,11 @@ namespace Vadon::Private::Render::RHI::NRI
 	void Device::remove_command_list(CommandListHandle command_list_handle)
 	{
 		NRICommandList& command_list = m_internal->m_command_lists.get(command_list_handle);
+		if (command_list.nri_command_list != nullptr)
+		{
+			VADON_ERROR("Command list still in use!");
+			return;
+		}
 
 		m_internal->m_nri_interface.core.DestroyCommandBuffer(command_list.nri_command_buffer);
 
@@ -1086,8 +1227,11 @@ namespace Vadon::Private::Render::RHI::NRI
 	void Device::remove_fence(FenceHandle fence_handle)
 	{
 		NRIFence& fence = m_internal->m_fences.get(fence_handle);
-
-		VADON_ASSERT(fence.window.is_valid() == false, "Cannot directly remove a window fence!");
+		if (fence.window.is_valid() == true)
+		{
+			VADON_ERROR("Cannot directly remove a window fence!");
+			return;
+		}
 
 		m_internal->m_nri_interface.core.DestroyFence(fence.nri_fence);
 
@@ -1104,12 +1248,28 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Descriptor* nri_sampler = nullptr;
 		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateSampler(*m_internal->m_device, nri_desc, nri_sampler));
 
+		const uint32_t new_sampler_heap_index = m_internal->m_descriptor_heap.sampler_pool.get_new_slot();
+
+		const nri::WriteSamplerDescriptorsDesc write_sampler_descriptors_descs[] = {
+			{nri_sampler, new_sampler_heap_index},
+		};
+
+		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.descriptor_heap.WriteSamplerDescriptors(*m_internal->m_descriptor_heap.nri_descriptor_heap, write_sampler_descriptors_descs, 1));
+
 		SamplerHandle new_sampler_handle = m_internal->m_samplers.add();
 		NRISampler& new_sampler = m_internal->m_samplers.get(new_sampler_handle);
+		new_sampler.sampler_description = description;
 
 		new_sampler.descriptor.nri_descriptor = nri_sampler;
+		new_sampler.descriptor.heap_index = new_sampler_heap_index;
 
 		return new_sampler_handle;
+	}
+
+	uint32_t Device::get_sampler_heap_index(SamplerHandle sampler_handle)
+	{
+		NRISampler& sampler = m_internal->m_samplers.get(sampler_handle);		
+		return sampler.descriptor.heap_index;
 	}
 
 	void Device::remove_sampler(SamplerHandle sampler_handle)
@@ -1220,6 +1380,9 @@ namespace Vadon::Private::Render::RHI::NRI
 				nri_buffer.nri_buffer = nullptr;
 				nri_buffer.streamer.invalidate();
 
+				// Also remove descriptor for the stale buffer
+				nri_buffer.buffer_descriptor.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
+
 				m_internal->m_buffers.remove(current_entry.buffer);
 
 				streamer.stale_entries[entry_index] = std::move(streamer.stale_entries.back());
@@ -1236,6 +1399,13 @@ namespace Vadon::Private::Render::RHI::NRI
 	{
 		NRIStreamer& streamer = m_internal->m_streamers.get(streamer_handle);
 		m_internal->m_nri_interface.streamer.DestroyStreamer(streamer.nri_streamer);
+		
+		// Remove the streamer buffer as well
+		NRIBuffer& streamer_buffer = m_internal->m_buffers.get(streamer.buffer);
+		streamer_buffer.buffer_descriptor.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
+		streamer_buffer.streamer.invalidate();
+
+		m_internal->m_buffers.remove(streamer.buffer);
 
 		streamer.nri_streamer = nullptr;
 
@@ -1267,10 +1437,29 @@ namespace Vadon::Private::Render::RHI::NRI
 	{
 		return m_internal->m_textures.get(texture_handle).nri_rtv.descriptor.nri_descriptor;
 	}
-	
-	nri::StageBits Device::get_nri_stage_bits(Vadon::Render::RHI::ShaderStage stages)
+
+	nri::PlaneBits Device::get_nri_plane_bits(Vadon::Render::RHI::PlaneFlags planes)
 	{
-		return c_nri_shader_stage_mapping.convert(stages);
+		return c_nri_plane_bits_mapping.convert(planes);
+	}
+
+	nri::AccessStage Device::to_nri_access_stage(const Vadon::Render::RHI::AccessStage& access_stage)
+	{
+		nri::AccessStage nri_desc = {};
+		nri_desc.access = c_nri_access_flags_mapping.convert(access_stage.access);
+		nri_desc.stages = c_nri_shader_stage_mapping.convert(access_stage.stages);
+
+		return nri_desc;
+	}
+
+	nri::AccessLayoutStage Device::to_nri_access_layout_stage(const Vadon::Render::RHI::AccessLayoutStage& access_layout_stage)
+	{
+		nri::AccessLayoutStage nri_desc = {};
+		nri_desc.access = c_nri_access_flags_mapping.convert(access_layout_stage.access);
+		nri_desc.layout = c_nri_layout_mapping.at(access_layout_stage.layout);
+		nri_desc.stages = c_nri_shader_stage_mapping.convert(access_layout_stage.stages);
+
+		return nri_desc;
 	}
 
 	GraphicsShaderHandle Device::create_graphics_shader(const GraphicsShaderDescription& description)
@@ -1324,6 +1513,10 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Texture* nri_texture = nullptr;
 		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateTexture(*m_internal->m_device, nri_desc, nri_texture));
 
+		// FIXME: THIS IS BAD, ideally we should create and allocate in bulk
+		// but we'll deal with that later...
+		const uint32_t texture_memory_slot = m_internal->allocate_texture(nri_texture, nri::MemoryLocation::DEVICE); // FIXME: assume DEVICE for now, use streamer for upload
+
 		nri::TextureViewDesc nri_view_desc = {};
 		nri_view_desc.texture = nri_texture;
 		nri_view_desc.format = c_nri_format_mapping.at(description.format);
@@ -1356,7 +1549,7 @@ namespace Vadon::Private::Render::RHI::NRI
 		}
 
 		NRITextureDescriptor nri_dsv_descriptor = {};
-		if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::TextureUsage::RENDER_TARGET) == true)
+		if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::TextureUsage::DEPTH_STENCIL) == true)
 		{
 			nri_view_desc.type = nri::TextureView::DEPTH_STENCIL_ATTACHMENT;
 			NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.CreateTextureView(nri_view_desc, nri_dsv_descriptor.descriptor.nri_descriptor));
@@ -1381,12 +1574,40 @@ namespace Vadon::Private::Render::RHI::NRI
 
 		new_texture.description = description;
 		new_texture.nri_texture = nri_texture;
+		new_texture.memory_slot = texture_memory_slot;
 		new_texture.nri_srv = nri_srv_descriptor;
 		new_texture.nri_uav = nri_uav_descriptor;
 		new_texture.nri_rtv = nri_rtv_descriptor;
 		new_texture.nri_dsv = nri_dsv_descriptor;
 
 		return new_texture_handle;
+	}
+
+	uint32_t Device::get_texture_heap_index(TextureHandle texture_handle, TextureUsage usage) const
+	{
+		const NRITexture& texture = m_internal->m_textures.get(texture_handle);
+
+		if (Vadon::Utilities::enum_has_any_flag(usage, Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE) == true)
+		{
+			return texture.nri_srv.descriptor.heap_index;
+		}
+
+		if (Vadon::Utilities::enum_has_any_flag(usage, Vadon::Render::RHI::TextureUsage::READ_WRITE) == true)
+		{
+			return texture.nri_uav.descriptor.heap_index;
+		}
+
+		if (Vadon::Utilities::enum_has_any_flag(usage, Vadon::Render::RHI::TextureUsage::RENDER_TARGET) == true)
+		{
+			return texture.nri_rtv.descriptor.heap_index;
+		}
+
+		if (Vadon::Utilities::enum_has_any_flag(usage, Vadon::Render::RHI::TextureUsage::DEPTH_STENCIL) == true)
+		{
+			return texture.nri_dsv.descriptor.heap_index;
+		}
+
+		return 0;
 	}
 
 	TextureAccessState Device::get_texture_access_state(TextureHandle texture_handle) const
@@ -1404,8 +1625,11 @@ namespace Vadon::Private::Render::RHI::NRI
 	void Device::remove_texture(TextureHandle texture_handle)
 	{
 		NRITexture& texture = m_internal->m_textures.get(texture_handle);
-
-		VADON_ASSERT(texture.window.is_valid() == false, "Cannot directly delete swap chain texture!");
+		if (texture.window.is_valid() == true)
+		{
+			VADON_ERROR("Cannot directly remove window texture!");
+			return;
+		}
 
 		texture.nri_dsv.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
 		texture.nri_rtv.destroy(m_internal->m_nri_interface.core, m_internal->m_descriptor_heap.resource_pool);
@@ -1415,6 +1639,8 @@ namespace Vadon::Private::Render::RHI::NRI
 		m_internal->m_nri_interface.core.DestroyTexture(texture.nri_texture);
 
 		texture.nri_texture = nullptr;
+
+		m_internal->deallocate_resource(texture.memory_slot);
 
 		m_internal->m_textures.remove(texture_handle);
 	}
@@ -1507,6 +1733,75 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Queue* nri_queue = m_internal->get_nri_queue(queue.type, queue.index);
 
 		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.core.QueueWaitIdle(nri_queue));
+	}
+
+	void Device::upload_resource_data(QueueHandle queue_handle, std::span<BufferUploadDescription> buffers, std::span<TextureUploadDescription> textures)
+	{
+		const NRIQueue& queue = m_internal->m_queues.get(queue_handle);
+		nri::Queue* nri_queue = m_internal->get_nri_queue(queue.type, queue.index);
+
+		std::array<nri::BufferUploadDesc, 16> nri_buffer_uploads = {};
+		VADON_ASSERT(buffers.size() <= nri_buffer_uploads.size(), "Too many buffer uploads!");
+
+		for (size_t buffer_index = 0; buffer_index < buffers.size(); ++buffer_index)
+		{
+			const BufferUploadDescription& buffer_upload_desc = buffers[buffer_index];
+			nri::BufferUploadDesc& current_nri_desc = nri_buffer_uploads[buffer_index];
+			current_nri_desc = {};
+
+			NRIBuffer& current_buffer = m_internal->m_buffers.get(buffer_upload_desc.buffer);
+
+			current_nri_desc.data = buffer_upload_desc.data;
+			current_nri_desc.buffer = current_buffer.nri_buffer;
+			current_nri_desc.after.access = c_nri_access_flags_mapping.convert(buffer_upload_desc.after.access);
+			current_nri_desc.after.stages = c_nri_shader_stage_mapping.convert(buffer_upload_desc.after.stages);
+
+			// Update the buffer access state
+			current_buffer.access_state.stage = buffer_upload_desc.after;
+		}
+
+		using NRITextureSubresourceUploadVec = std::vector<nri::TextureSubresourceUploadDesc>;
+		std::array<nri::TextureUploadDesc, 16> nri_texture_uploads = {};
+		std::array<NRITextureSubresourceUploadVec, 16> nri_texture_subresource_uploads = {};
+		VADON_ASSERT(textures.size() <= nri_buffer_uploads.size(), "Too many texture uploads!");
+		
+		for (size_t texture_index = 0; texture_index < textures.size(); ++texture_index)
+		{
+			const TextureUploadDescription& texture_upload_desc = textures[texture_index];
+			nri::TextureUploadDesc& current_nri_desc = nri_texture_uploads[texture_index];
+			current_nri_desc = {};
+
+			NRITexture& current_texture = m_internal->m_textures.get(texture_upload_desc.texture);
+
+			NRITextureSubresourceUploadVec& current_nri_subresources = nri_texture_subresource_uploads[texture_index];
+			for (const Vadon::Render::RHI::TextureSubresourceUploadDescription& current_subresource : texture_upload_desc.subresources)
+			{
+				nri::TextureSubresourceUploadDesc current_nri_subresource_desc = {};
+				current_nri_subresource_desc.slices = current_subresource.slice_data.data();
+				current_nri_subresource_desc.sliceNum = static_cast<uint32_t>(current_subresource.slice_data.size());
+				current_nri_subresource_desc.rowPitch = current_subresource.row_pitch;
+				current_nri_subresource_desc.slicePitch = current_subresource.slice_pitch;
+
+				current_nri_subresources.push_back(current_nri_subresource_desc);
+			}
+
+			current_nri_desc.subresources = current_nri_subresources.data();
+
+			current_nri_desc.texture = current_texture.nri_texture;
+			current_nri_desc.after.access = c_nri_access_flags_mapping.convert(texture_upload_desc.after.access);
+			current_nri_desc.after.layout = c_nri_layout_mapping.at(texture_upload_desc.after.layout);
+			current_nri_desc.after.stages = c_nri_shader_stage_mapping.convert(texture_upload_desc.after.stages);
+			current_nri_desc.planes = get_nri_plane_bits(texture_upload_desc.planes);
+
+			current_texture.access_state.stage = texture_upload_desc.after;
+			// FIXME: get these values from the actual state of the texture!
+			current_texture.access_state.mip_offset = 0;
+			current_texture.access_state.mip_count = 1;
+			current_texture.access_state.layer_offset = 0;
+			current_texture.access_state.layer_count = 1;
+		}
+
+		NRI_ABORT_ON_FAILURE(m_internal->m_nri_interface.helper.UploadData(*nri_queue, nri_texture_uploads.data(), static_cast<uint32_t>(textures.size()), nri_buffer_uploads.data(), static_cast<uint32_t>(buffers.size())));
 	}
 
 	WindowHandle Device::create_window(const WindowDescription& description)

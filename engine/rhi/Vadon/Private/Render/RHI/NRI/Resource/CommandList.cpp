@@ -23,44 +23,6 @@ namespace
 		{ Vadon::Render::RHI::RenderPassStoreOperation::NONE, nri::StoreOp::NONE }
 	});
 
-	constexpr auto c_nri_access_flags_mapping = Vadon::Utilities::create_bit_flag_mapping<Vadon::Render::RHI::AccessFlags, nri::AccessBits>({
-		{ Vadon::Render::RHI::AccessFlags::INDEX_BUFFER, nri::AccessBits::INDEX_BUFFER },
-		{ Vadon::Render::RHI::AccessFlags::VERTEX_BUFFER, nri::AccessBits::VERTEX_BUFFER },
-		{ Vadon::Render::RHI::AccessFlags::CONSTANT_BUFFER, nri::AccessBits::CONSTANT_BUFFER },
-		{ Vadon::Render::RHI::AccessFlags::RENDER_TARGET_READ, nri::AccessBits::COLOR_ATTACHMENT_READ },
-		{ Vadon::Render::RHI::AccessFlags::RENDER_TARGET_WRITE, nri::AccessBits::COLOR_ATTACHMENT_WRITE },
-		{ Vadon::Render::RHI::AccessFlags::DEPTH_STENCIL_READ, nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_READ },
-		{ Vadon::Render::RHI::AccessFlags::DEPTH_STENCIL_WRITE, nri::AccessBits::DEPTH_STENCIL_ATTACHMENT_WRITE },
-		{ Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, nri::AccessBits::SHADER_RESOURCE },
-		{ Vadon::Render::RHI::AccessFlags::READ_WRITE_RESOURCE, nri::AccessBits::SHADER_RESOURCE_STORAGE },
-		{ Vadon::Render::RHI::AccessFlags::COPY_SOURCE, nri::AccessBits::COPY_SOURCE },
-		{ Vadon::Render::RHI::AccessFlags::COPY_DESTINATION, nri::AccessBits::COPY_DESTINATION },
-		{ Vadon::Render::RHI::AccessFlags::HOST_READ, nri::AccessBits::HOST_READ },
-		{ Vadon::Render::RHI::AccessFlags::HOST_WRITE, nri::AccessBits::HOST_WRITE }
-	});
-
-	constexpr auto c_nri_layout_mapping = Vadon::Utilities::create_constexpr_map<Vadon::Render::RHI::ResourceLayout, nri::Layout>({
-		{ Vadon::Render::RHI::ResourceLayout::UNDEFINED, nri::Layout::UNDEFINED },
-		{ Vadon::Render::RHI::ResourceLayout::GENERAL, nri::Layout::GENERAL },
-		{ Vadon::Render::RHI::ResourceLayout::PRESENT, nri::Layout::PRESENT },
-		{ Vadon::Render::RHI::ResourceLayout::RENDER_TARGET, nri::Layout::COLOR_ATTACHMENT },
-		{ Vadon::Render::RHI::ResourceLayout::DEPTH_STENCIL, nri::Layout::DEPTH_STENCIL_ATTACHMENT },
-		{ Vadon::Render::RHI::ResourceLayout::DEPTH_READONLY_AND_STENCIL, nri::Layout::DEPTH_READONLY_STENCIL_ATTACHMENT },
-		{ Vadon::Render::RHI::ResourceLayout::DEPTH_AND_STENCIL_READONLY, nri::Layout::DEPTH_ATTACHMENT_STENCIL_READONLY },
-		{ Vadon::Render::RHI::ResourceLayout::DEPTH_STENCIL_READONLY, nri::Layout::DEPTH_STENCIL_READONLY },
-		{ Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE, nri::Layout::SHADER_RESOURCE },
-		{ Vadon::Render::RHI::ResourceLayout::READ_WRITE_RESOURCE, nri::Layout::SHADER_RESOURCE_STORAGE },
-		{ Vadon::Render::RHI::ResourceLayout::COPY_SOURCE, nri::Layout::COPY_SOURCE },
-		{ Vadon::Render::RHI::ResourceLayout::COPY_DESTINATION, nri::Layout::COPY_DESTINATION }
-	});
-	
-	constexpr auto c_nri_plane_bits_mapping = Vadon::Utilities::create_bit_flag_mapping<Vadon::Render::RHI::PlaneFlags, nri::PlaneBits>({
-		{ Vadon::Render::RHI::PlaneFlags::NONE, nri::PlaneBits::NONE },
-		{ Vadon::Render::RHI::PlaneFlags::COLOR, nri::PlaneBits::COLOR },
-		{ Vadon::Render::RHI::PlaneFlags::DEPTH, nri::PlaneBits::DEPTH },
-		{ Vadon::Render::RHI::PlaneFlags::STENCIL, nri::PlaneBits::STENCIL }
-	});
-
 	nri::ClearValue to_nri_clear_value(const Vadon::Render::RHI::RenderTargetClearValue& clear_value, Vadon::Render::RHI::PlaneFlags planes)
 	{
 		nri::ClearValue nri_value = {};
@@ -94,25 +56,6 @@ namespace
 			nri_desc.loadOp = c_nri_load_op_mapping.at(pass_target.load_op);
 			nri_desc.storeOp = c_nri_store_op_mapping.at(pass_target.store_op);
 		}
-
-		return nri_desc;
-	}
-
-	nri::AccessStage to_nri_access_stage(const Vadon::Render::RHI::AccessStage& access_stage)
-	{
-		nri::AccessStage nri_desc = {};
-		nri_desc.access = c_nri_access_flags_mapping.convert(access_stage.access);
-		nri_desc.stages = Vadon::Private::Render::RHI::NRI::Device::get_nri_stage_bits(access_stage.stages);
-
-		return nri_desc;
-	}
-
-	nri::AccessLayoutStage to_nri_access_layout_stage(const Vadon::Render::RHI::AccessLayoutStage& access_layout_stage)
-	{
-		nri::AccessLayoutStage nri_desc = {};
-		nri_desc.access = c_nri_access_flags_mapping.convert(access_layout_stage.access);
-		nri_desc.layout = c_nri_layout_mapping.at(access_layout_stage.layout);
-		nri_desc.stages = Vadon::Private::Render::RHI::NRI::Device::get_nri_stage_bits(access_layout_stage.stages);
 
 		return nri_desc;
 	}
@@ -261,8 +204,8 @@ namespace Vadon::Private::Render::RHI::NRI
 			nri_barrier = {};
 
 			nri_barrier.buffer = m_device.get_nri_buffer(current_barrier.buffer);
-			nri_barrier.before = to_nri_access_stage(current_barrier.before);
-			nri_barrier.after = to_nri_access_stage(current_barrier.state_after.stage);
+			nri_barrier.before = Device::to_nri_access_stage(current_barrier.before);
+			nri_barrier.after = Device::to_nri_access_stage(current_barrier.state_after.stage);
 		}
 
 		std::array<nri::TextureBarrierDesc, 16> nri_texture_barriers;
@@ -276,13 +219,13 @@ namespace Vadon::Private::Render::RHI::NRI
 			nri_barrier = {};
 
 			nri_barrier.texture = m_device.get_nri_texture(current_barrier.texture);
-			nri_barrier.before = to_nri_access_layout_stage(current_barrier.before);
-			nri_barrier.after = to_nri_access_layout_stage(current_barrier.state_after.stage);
+			nri_barrier.before = Device::to_nri_access_layout_stage(current_barrier.before);
+			nri_barrier.after = Device::to_nri_access_layout_stage(current_barrier.state_after.stage);
 			nri_barrier.mipOffset = current_barrier.state_after.mip_offset;
 			nri_barrier.mipNum = current_barrier.state_after.mip_count;
 			nri_barrier.layerOffset = current_barrier.state_after.layer_offset;
 			nri_barrier.layerNum = current_barrier.state_after.layer_count;
-			nri_barrier.planes = c_nri_plane_bits_mapping.convert(current_barrier.state_after.planes);
+			nri_barrier.planes = Device::get_nri_plane_bits(current_barrier.state_after.planes);
 		}
 
 		nri::BarrierDesc nri_desc = {};

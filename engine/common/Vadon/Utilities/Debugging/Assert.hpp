@@ -3,6 +3,7 @@
 #include <Vadon/Common.hpp>
 #include <format>
 #include <source_location>
+#include <type_traits>
 
 // Taken from https://github.com/foonathan/debug_assert
 #ifndef VADON_UNREACHABLE
@@ -89,10 +90,11 @@ namespace Vadon::Utilities
 {
     VADONCOMMON_API void do_assert(const char* expression_string, std::string_view message, std::source_location location = std::source_location::current());
     VADONCOMMON_API void do_error(std::string_view message, std::source_location location = std::source_location::current());
+    inline void do_compile_time_error(std::string_view message) { (void)message; }
 }
 
-#define VADON_ENABLED_ASSERT(condition, message) do { if ( !(condition) ) { Vadon::Utilities::do_assert(#condition, message); } } while (VADON_NULL_WHILE_LOOP_CONDITION)
-#define VADON_ENABLED_ERROR(message) Vadon::Utilities::do_error(message)
+#define VADON_ENABLED_ASSERT(condition, message) do { if ( !(condition) ) { if (std::is_constant_evaluated()) { Vadon::Utilities::do_compile_time_error(message); } else { Vadon::Utilities::do_assert(#condition, message); } } } while (VADON_NULL_WHILE_LOOP_CONDITION)
+#define VADON_ENABLED_ERROR(message) if (std::is_constant_evaluated()) { Vadon::Utilities::do_compile_time_error(message); } else { Vadon::Utilities::do_error(message); } 
 
 /* Enable various levels of assertions. */
 #if VADON_ASSERT_LEVEL == 0   /* assertions disabled */

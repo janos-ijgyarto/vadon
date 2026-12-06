@@ -5,6 +5,12 @@
 #include <Vadon/Utilities/Enum/EnumClassBitFlag.hpp>
 namespace Vadon::Render::RHI
 {
+	enum class IndexType
+	{
+		UINT16,
+		UINT32
+	};
+
 	enum class BufferUsage
 	{
 		NONE = 0,
@@ -22,7 +28,7 @@ namespace Vadon::Render::RHI
 		BufferUsage usage = BufferUsage::NONE;
 		uint64_t size = 0;
 		uint32_t structure_byte_stride = 0;
-		Format format = Format::UNKNOWN;
+		Format format = Format::UNKNOWN; // NOTE: only used by non-structured buffer SRV/UAV
 	};
 
 	VADON_DECLARE_TYPED_POOL_HANDLE(Buffer, BufferHandle);

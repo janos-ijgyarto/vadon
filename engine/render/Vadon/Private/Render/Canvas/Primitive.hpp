@@ -9,7 +9,6 @@ namespace Vadon::Private::Render::Canvas
 	using Triangle = Vadon::Render::Canvas::Triangle;
 	using Rectangle = Vadon::Render::Canvas::Rectangle;
 	using Circle = Vadon::Render::Canvas::Circle;
-	using Texture = Vadon::Render::Canvas::Texture;
 	using Sprite = Vadon::Render::Canvas::Sprite;
 	using SpriteList = Vadon::Render::Canvas::SpriteList;
 
@@ -23,12 +22,19 @@ namespace Vadon::Private::Render::Canvas
 		INVALID
 	};
 
+	struct alignas(16) PrimitiveHeader
+	{
+		uint32_t info;
+		uint32_t textures[3];
+	};
+
 	// TODO: might be easier to just use a union?
 	struct PrimitiveInfo
 	{
 		PrimitiveType type = PrimitiveType::INVALID;
 		uint32_t layer = 0;
 		uint32_t material = 0;
+		uint32_t textures[3];
 
 		static constexpr uint32_t c_layer_index_width = 8;
 		static constexpr uint32_t c_material_index_width = 16;
@@ -36,14 +42,17 @@ namespace Vadon::Private::Render::Canvas
 		static constexpr uint32_t c_layer_index_mask = (1 << c_layer_index_width) - 1;
 		static constexpr uint32_t c_material_index_mask = (1 << c_material_index_width) - 1;
 
-		constexpr uint32_t to_index() const
+		PrimitiveHeader to_header() const
 		{
-			uint32_t index = layer & c_layer_index_mask;
+			PrimitiveHeader header = {};
+			header.info = layer & c_layer_index_mask;
 
-			index |= (material & c_material_index_mask) << c_layer_index_width;
-			index |= Vadon::Utilities::to_integral(type) << (c_layer_index_width + c_material_index_width);
+			header.info |= (material & c_material_index_mask) << c_layer_index_width;
+			header.info |= Vadon::Utilities::to_integral(type) << (c_layer_index_width + c_material_index_width);
 
-			return index;
+			memcpy(header.textures, textures, sizeof(textures[0]));
+
+			return header;
 		}
 	};
 
@@ -55,9 +64,9 @@ namespace Vadon::Private::Render::Canvas
 
 	struct alignas(16) TrianglePrimitiveData
 	{
-		uint32_t info = 0;
-		Vector3u color = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
 		PrimitiveVertex points[3];
+		Vector3u color = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+		uint32_t _padding;
 	};
 
 	struct alignas(16) PrimitiveRectangle
@@ -68,11 +77,9 @@ namespace Vadon::Private::Render::Canvas
 
 	struct alignas(16) CirclePrimitiveData
 	{
-		uint32_t info = 0;
 		Vector2 position = { 0, 0 };
 		uint32_t color;
 		float radius;
-		Vector3 _padding = Vadon::Render::Vector3_Zero; // TODO: use for extra info?
 		PrimitiveRectangle uv_dimensions;
 	};
 
@@ -86,20 +93,19 @@ namespace Vadon::Private::Render::Canvas
 
 	struct alignas(16) RectanglePrimitiveData
 	{
-		uint32_t info = 0;
+		PrimitiveRectangle dimensions;
+
 		uint32_t color = 0xFFFFFFFF;
 		float thickness = 1.0f;
 		float rotation = 0.0f;
-
-		PrimitiveRectangle dimensions;
+		uint32_t _padding;
 	};
 
 	struct alignas(16) SpritePrimitiveData
 	{
-		uint32_t info = 0;
 		uint32_t color = 0xFFFFFFF;
 		float rotation = 0.0f;
-		float _padding = 0.0f;
+		float _padding[2];
 
 		PrimitiveRectangle dimensions;
 		PrimitiveRectangle uv_dimensions;
