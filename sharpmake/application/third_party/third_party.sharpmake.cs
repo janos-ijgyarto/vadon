@@ -63,57 +63,6 @@ namespace Vadon.Application.ThirdParty
         }
     }
 
-    [Sharpmake.Generate]
-    public class InstallDependencies : Project
-    {
-        public static string VcpkgPath { get { return Path.Combine(Utilities.ConfigurationParameters.VcpkgPath, "vcpkg.exe"); } }
-
-        protected static string ApplicationManifestFile { get { return "vcpkg.json"; } }
-
-        protected static string ApplicationStatusFile { get { return "vcpkg/status"; } }
-
-        public InstallDependencies()
-            : base()
-        {
-            Name = "InstallApplicationDependencies";
-        }
-
-        public override void ConfigureAll(Configuration conf, Engine.Target target)
-        {
-            base.ConfigureAll(conf, target);
-
-            conf.Output = Configuration.OutputType.Utility;
-
-            conf.Options.Add(Options.Vc.General.DisableFastUpToDateCheck.Enable);
-
-            conf.ProjectPath += "/third_party";
-
-            // No need to include its own path
-            conf.IncludeSystemPaths.Clear();
-
-            conf.SolutionFolder += "/ThirdParty";
-
-            conf.EventPreBuildExe.Add(
-                new Configuration.BuildStepExecutable(
-                    VcpkgPath,
-                    $"{InstalledProject.ApplicationThirdPartyPath}/{ApplicationManifestFile}",
-                    $"{InstalledProject.ApplicationInstallPath}/{ApplicationStatusFile}",
-                    $"install --x-manifest-root={InstalledProject.ApplicationThirdPartyPath} --x-install-root={InstalledProject.ApplicationInstallPath}"
-                )
-            );
-            conf.ExecuteTargetCopy = true;
-        }
-
-        public override void ConfigureFastBuild(Configuration conf, Engine.Target target)
-        {
-            // FIXME: this needs to be a non-FastBuild project to run the utility script
-            // Should instead find a way to add as a pre-build dependency before building
-            // any other node
-            base.ConfigureFastBuild(conf, target);
-            conf.IsFastBuild = false;
-        }
-    }
-
     [Sharpmake.Export]
     class ImGui : InstalledProject
     {

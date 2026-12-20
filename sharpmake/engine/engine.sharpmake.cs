@@ -1,4 +1,5 @@
 using Sharpmake;
+using System.Collections.Generic;
 using System.IO;
 
 [module: Sharpmake.Include("common/common.sharpmake.cs")]
@@ -251,12 +252,15 @@ namespace Vadon.Engine
                         };
         }
 
+        // FIXME: this works, but it's not ideal
+        // - Duplicates generated files per-config
+        // - Uses implicit dependencies instead of explicitly depending on the shader compiler
         protected void AddShaderCompileStep(Configuration conf, Target target, string shaderFile, ShaderTarget shaderTarget, string shaderEntryPoint, string shaderNamespace, ShaderExportType exportType = ShaderExportType.ShaderFile)
         {
             if(conf.HaveDependency<Tools.ShaderCompiler>() == false)
             {
                 // Add the Shader Compiler as a dependency
-                conf.AddPrivateDependency<Tools.ShaderCompiler>(GetShaderCompilerTarget(target));
+                conf.AddPrivateDependency<Tools.ShaderCompiler>(GetShaderCompilerTarget(target), DependencySetting.OnlyBuildOrder);
             }
 
             // FIXME: make this platform-agnostic!
@@ -288,20 +292,35 @@ namespace Vadon.Engine
             string relativePath = Path.GetDirectoryName(Path.GetRelativePath(SourceRootPath, shaderFile));
             string outputPath = Path.Combine($"{GeneratedShaderFileRoot}/{relativePath}",$"{Path.GetFileNameWithoutExtension(shaderFile)}{fileSuffix}.hpp");
             
+            string shaderBuildStepKey = Path.Combine(relativePath, Path.GetFileNameWithoutExtension(shaderFile)).Replace('\\', '_').Replace('/','_') + "_" + shaderTarget.ToString();
+
+            List<string> shaderCompileArgs = new List<string>();
+            shaderCompileArgs.Add($"--root-path {SourceRootPath}");
+            shaderCompileArgs.Add($"--input-path {shaderFile}");
+            shaderCompileArgs.Add($"--target {targetString}");
+            shaderCompileArgs.Add($"--entrypoint {shaderEntryPoint}");
+            shaderCompileArgs.Add($"--export-type {exportTypeString}");
+            shaderCompileArgs.Add($"--namespace {shaderNamespace}");      
+                        
+            string buildStepKey = $"CompileShader_{shaderBuildStepKey}_[target.Optimization]";
+            if(target.Optimization == Optimization.Debug)
+            {
+                shaderCompileArgs.Add($"--debug");
+            }
+
             // FIXME: exe args resolver uses "config" instead of "conf"
             // Report to devs and fix once patched
             string argsOutputPath = Path.Combine($"[config.IntermediatePath]/shaders/{relativePath}", $"{Path.GetFileNameWithoutExtension(shaderFile)}{fileSuffix}.hpp");
-
-            string shaderBuildStepKey = Path.Combine(relativePath, Path.GetFileNameWithoutExtension(shaderFile)).Replace('\\', '_').Replace('/','_') + "_" + shaderTarget.ToString();
-
+            shaderCompileArgs.Add($"--output-path {argsOutputPath}");
+                        
             conf.CustomFileBuildSteps.Add(
                 new Configuration.CustomFileBuildStep
                 {
                     KeyInput = shaderFile,
                     Output = outputPath,
-                    Description = $"CompileShader_{shaderBuildStepKey}_[target.Platform]_[target.Optimization]",
+                    Description = buildStepKey,
                     Executable = "",
-                    ExecutableArguments = $"{SourceRootPath} {shaderFile} {argsOutputPath} {targetString} {shaderEntryPoint} {exportTypeString} {shaderNamespace}"
+                    ExecutableArguments = string.Join(' ', shaderCompileArgs)
                 }
             );
         }
@@ -312,6 +331,22 @@ namespace Vadon.Engine
 
             foreach(var currentConf in Configurations)
             {
+                foreach(var preBuildExePair in currentConf.EventPreBuildExecute)
+                {
+                    if(preBuildExePair.Key.StartsWith("CompileShader_"))
+                    {
+                        Tools.Target toolsTarget = GetShaderCompilerTarget(currentConf.Target as Target);
+                        string shaderCompilerPath = Tools.ShaderCompiler.FindCompilerExePath(toolsTarget);
+                        
+                        if(string.IsNullOrEmpty(shaderCompilerPath))
+                        {
+                            throw new Error("Cannot find shader compiler!");
+                        }
+
+                        Configuration.BuildStepExecutable preBuildExe = preBuildExePair.Value as Configuration.BuildStepExecutable;
+                        preBuildExe.ExecutableFile = shaderCompilerPath;
+                    }
+                }
                 foreach(var customFileBuildStep in currentConf.CustomFileBuildSteps)
                 {
                     if(customFileBuildStep.Description.StartsWith("CompileShader_"))
@@ -376,10 +411,8 @@ namespace Vadon.Engine
             conf.SolutionFileName = "[solution.Name]_[target.DevEnvironment]_[target.Platform]_[target.BuildSystem]";
             conf.SolutionPath = $"{Utilities.ConfigurationParameters.GeneratorOutputPath}/engine";
 
-            conf.AddProject<ThirdParty.InstallDependencies>(target);
             conf.AddProject<Core>(target);
             
-            conf.AddProject<Application.ThirdParty.InstallDependencies>(target);
             conf.AddProject<Application.Application>(target);
 
             conf.AddProject<Demo.Editor>(target);

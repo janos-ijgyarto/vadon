@@ -41,7 +41,7 @@ namespace Vadon.Tools
         {
             base.ConfigureWin64(conf, target);
 
-            conf.AddPrivateDependency<ThirdParty.D3DCompiler>(target);
+            conf.AddPrivateDependency<ThirdParty.DXCompiler>(target);
             conf.Defines.Add("VADON_D3D_COMPILER");
         }
 

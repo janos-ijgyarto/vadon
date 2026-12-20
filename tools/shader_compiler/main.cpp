@@ -1,3 +1,4 @@
+// NOTE: implementation based on https://simoncoenen.com/blog/programming/graphics/DxcCompiling
 #include <iostream>
 #include <format>
 #include <fstream>
@@ -6,13 +7,38 @@
 #include <unordered_set>
 
 #ifdef VADON_D3D_COMPILER
-#include <d3dcompiler.h>
+#include <windows.h>
+#include <dxcapi.h>
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
 #endif
 
 namespace
 {
+	std::wstring to_wstring(const char* str)
+	{
+		std::unique_ptr<wchar_t[]> tmp = nullptr;
+		size_t required_size = 0;
+		errno_t err = mbstowcs_s(&required_size, nullptr, 0, str, 0);
+		if (err != 0)
+		{
+			std::cerr << "Failed to convert string!" << std::endl;
+			return std::wstring();
+		}
+
+		tmp.reset(new wchar_t[required_size]);
+
+		size_t converted_count = 0;
+		err = mbstowcs_s(&converted_count, tmp.get(), required_size, str, required_size - 1);
+		if (err != 0)
+		{
+			std::cerr << "Failed to convert string!" << std::endl;
+			return std::wstring();
+		}
+
+		return std::wstring(tmp.get());
+	}
+
 	enum class ExportType
 	{
 		SHADER_FILE,
@@ -42,50 +68,6 @@ namespace
 		return ShaderTarget::INVALID;
 	}
 
-	struct Configuration
-	{
-		std::filesystem::path root_path;
-		std::filesystem::path input_path;
-		std::filesystem::path output_path;
-		
-		ShaderTarget target;
-		std::string entrypoint;
-
-		ExportType export_type = ExportType::DEFAULT;
-		std::string namespace_title;
-		// TODO: anything else?
-
-		bool validate_paths() const
-		{
-			if ((root_path.is_absolute() == false)
-				|| (input_path.is_absolute() == false)
-				|| (output_path.is_absolute() == false))
-			{
-				return false;
-			}
-
-			// TODO: also check that root and input are set correctly w.r.t each other, they don't try to overwrite each other, etc.
-
-			if (std::filesystem::is_directory(root_path) == false)
-			{
-				return false;
-			}
-
-			if (std::filesystem::is_regular_file(input_path) == false)
-			{
-				return false;
-			}
-
-			// TODO: more extensive validation of output path?
-			if (output_path.empty() == true)
-			{
-				return false;
-			}
-
-			return true;
-		}
-	};
-
 	enum class ErrorCode : int
 	{
 		SUCCESS,
@@ -94,6 +76,148 @@ namespace
 		FILE_ERROR,
 		FAILED_COMPILATION,
 		FAILED_OUTPUT
+	};
+
+	struct Configuration
+	{
+		std::filesystem::path root_path;
+		std::filesystem::path input_path;
+		std::filesystem::path output_path;
+		
+		ShaderTarget target = ShaderTarget::INVALID;
+		std::wstring entrypoint;
+		std::vector<std::wstring> defines;
+		bool is_debug = false;
+
+		ExportType export_type = ExportType::DEFAULT;
+		std::string namespace_title;
+		// TODO: anything else?
+
+		ErrorCode parse_arguments(int argc, char* argv[])
+		{
+			std::string current_key;
+			// NOTE: skip the first arg, which is the exe path
+			for (int current_arg_index = 1; current_arg_index < argc; ++current_arg_index)
+			{
+				if (current_key.empty())
+				{
+					current_key = argv[current_arg_index];
+					if (current_key.starts_with("--") == false)
+					{
+						std::cerr << "Invalid argument \"" << current_key << "\"" << std::endl;
+						return ErrorCode::INVALID_ARGS;
+					}
+
+					if (current_key == "--debug")
+					{
+						is_debug = true;
+						current_key.clear();
+					}
+				}
+				else
+				{
+					const char* current_arg = argv[current_arg_index];
+					if (current_key == "--root-path")
+					{
+						root_path = current_arg;
+					}
+					else if(current_key == "--input-path")
+					{
+						input_path = current_arg;
+					}
+					else if (current_key == "--output-path")
+					{
+						output_path = current_arg;
+					}
+					else if (current_key == "--target")
+					{
+						target = parse_shader_target(current_arg);
+					}
+					else if (current_key == "--entrypoint")
+					{
+						entrypoint = to_wstring(current_arg);
+					}
+					else if (current_key == "--export-type")
+					{
+						std::string_view output_setting_str = current_arg;
+						if (output_setting_str == "shader")
+						{
+							export_type = ExportType::SHADER_FILE;
+						}
+						else if (output_setting_str == "cpp")
+						{
+							export_type = ExportType::CPP_CODE;
+						}
+					}
+					else if (current_key == "--namespace")
+					{
+						namespace_title = current_arg;
+					}
+
+					// TODO: defines
+
+					current_key.clear();
+				}
+			}
+
+			if (validate_paths() == false)
+			{
+				return ErrorCode::INVALID_PATH;
+			}
+
+			if (target == ShaderTarget::INVALID)
+			{
+				std::cerr << "Invalid argument \"" << current_key << "\"" << std::endl;
+				return ErrorCode::INVALID_ARGS;
+			}
+
+			if (entrypoint.empty() == true)
+			{
+				return ErrorCode::INVALID_ARGS;
+			}
+
+			if (namespace_title.empty() == true)
+			{
+				// TODO: default namespace?
+				return ErrorCode::INVALID_ARGS;
+			}
+
+			return ErrorCode::SUCCESS;
+		}
+
+		bool validate_paths() const
+		{
+			if ((root_path.is_absolute() == false)
+				|| (input_path.is_absolute() == false)
+				|| (output_path.is_absolute() == false))
+			{
+				std::cerr << "Paths must be absolute!" << std::endl;
+				return false;
+			}
+
+			// TODO: also check that root and input are set correctly w.r.t each other, they don't try to overwrite each other, etc.
+
+			if (std::filesystem::is_directory(root_path) == false)
+			{
+				std::cerr << "Invalid root path!" << std::endl;
+				return false;
+			}
+
+			if (std::filesystem::is_regular_file(input_path) == false)
+			{
+				std::cerr << "Invalid input file!" << std::endl;
+				return false;
+			}
+
+			// TODO: more extensive validation of output path?
+			if (output_path.empty() == true)
+			{
+				std::cerr << "Invalid output path!" << std::endl;
+				return false;
+			}
+
+			return true;
+		}
 	};
 
 	struct CompiledShader
@@ -130,161 +254,163 @@ namespace
 	}
 
 #ifdef VADON_D3D_COMPILER
-	class D3DIncludeImpl : public ID3DInclude
+	class DXCIncludeImpl : public IDxcIncludeHandler
 	{
 	public:
-		D3DIncludeImpl(const Configuration& config) : m_config(config) {}
-
-		HRESULT Open(D3D_INCLUDE_TYPE IncludeType, LPCSTR pFileName, LPCVOID /*pParentData*/, LPCVOID* ppData, UINT* pBytes) override
+		DXCIncludeImpl(const Configuration& config, const ComPtr<IDxcUtils>& utils)
+			: m_config(config)
+			, m_dxc_utils(utils)
 		{
-			std::filesystem::path include_path;
-			if (IncludeType == D3D_INCLUDE_LOCAL)
-			{
-				include_path = pFileName;
-			}
-			else if (IncludeType == D3D_INCLUDE_SYSTEM)
-			{
-				include_path = (m_config.root_path / pFileName).generic_string();
-			}
-			else
-			{
-				return E_FAIL;
-			}
 
-			if (std::filesystem::is_regular_file(include_path) == false)
-			{
-				std::cerr << "No valid file at path: " << include_path << std::endl;
-				return E_FAIL;
-			}
-
-			m_includes.insert(include_path);
-
-			const size_t file_size = std::filesystem::file_size(include_path);
-			char* data = reinterpret_cast<char*>(std::malloc(file_size));
-
-			ErrorCode err = read_file_to_buffer(include_path, file_size, data);
-			if (err != ErrorCode::SUCCESS)
-			{
-				std::free(data);
-				std::cerr << "Failed to read file data: " << include_path << std::endl;
-				return E_FAIL;
-			}
-
-			*pBytes = static_cast<UINT>(file_size);
-			*ppData = data;
-			return S_OK;
 		}
 
-		HRESULT Close(LPCVOID pData) override
+		HRESULT STDMETHODCALLTYPE LoadSource(_In_ LPCWSTR pFilename, _COM_Outptr_result_maybenull_ IDxcBlob** ppIncludeSource) override
 		{
-			std::free(const_cast<void*>(pData));
-			return S_OK;
+			ComPtr<IDxcBlobEncoding> encoding_blob;
+
+			std::filesystem::path file_path = std::filesystem::weakly_canonical(m_config.root_path / pFilename);
+
+			if (m_included_files.find(file_path) != m_included_files.end())
+			{
+				// Return empty string blob if this file has been included before
+				static const char nullStr[] = " ";
+				m_dxc_utils->CreateBlobFromPinned(nullStr, ARRAYSIZE(nullStr), DXC_CP_ACP, encoding_blob.GetAddressOf());
+				*ppIncludeSource = encoding_blob.Detach();
+				return S_OK;
+			}
+
+			HRESULT hr = m_dxc_utils->LoadFile(file_path.wstring().c_str(), nullptr, encoding_blob.GetAddressOf());
+			if (SUCCEEDED(hr))
+			{
+				m_included_files.insert(file_path);
+				*ppIncludeSource = encoding_blob.Detach();
+			}
+			return hr;
 		}
 
-		const std::unordered_set<std::filesystem::path>& get_includes() const { return m_includes; }
+		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID /*riid*/, _COM_Outptr_ void __RPC_FAR* __RPC_FAR* /*ppvObject*/) override { return E_NOINTERFACE; }
+		ULONG STDMETHODCALLTYPE AddRef(void) override { return 0; }
+		ULONG STDMETHODCALLTYPE Release(void) override { return 0; }
 
-	public:
+		const std::unordered_set<std::filesystem::path>& get_includes() const { return m_included_files; }
+	private:
 		const Configuration& m_config;
-		std::unordered_set<std::filesystem::path> m_includes;
+		ComPtr<IDxcUtils> m_dxc_utils;
+		std::unordered_set<std::filesystem::path> m_included_files;
 	};
 
-	using D3DBlob = ComPtr<ID3DBlob>;
-
-	std::string get_d3d_error_blob_message(const D3DBlob& error_blob)
-	{
-		const char* error_message_ptr = static_cast<const char*>(error_blob->GetBufferPointer());
-		return std::string(error_message_ptr, error_message_ptr + error_blob->GetBufferSize());
-	}
-
-	using D3DShaderMacroList = std::vector<D3D_SHADER_MACRO>;
-	D3DShaderMacroList get_shader_macros(const std::vector<ShaderDefine>& shader_defines)
-	{
-		D3DShaderMacroList shader_macros;
-		shader_macros.reserve(shader_defines.size() + 1);
-
-		for (const ShaderDefine& current_define : shader_defines)
-		{
-			D3D_SHADER_MACRO& current_macro = shader_macros.emplace_back();
-			ZeroMemory(&current_macro, sizeof(D3D_SHADER_MACRO));
-
-			current_macro.Name = current_define.name.c_str();
-			current_macro.Definition = current_define.value.c_str();
-		}
-
-		D3D_SHADER_MACRO& end_macro = shader_macros.emplace_back();
-		ZeroMemory(&end_macro, sizeof(D3D_SHADER_MACRO));
-
-		return shader_macros;
-	}
-
-	constexpr const char* get_d3d_shader_target_string(ShaderTarget target)
+	constexpr const wchar_t* get_d3d_shader_target_string(ShaderTarget target)
 	{
 		switch (target)
 		{
 		case ShaderTarget::VERTEX:
-			return "vs_4_0";
+			return L"vs_6_6";
 		case ShaderTarget::PIXEL:
-			return "ps_4_0";
+			return L"ps_6_6";
 		default:
-			return "INVALID";
+			return L"INVALID";
 		}
 	}
-
-	bool compile_shader_d3d(const Configuration& config, const std::vector<char>& input_data, ShaderBundle& shader_bundle)
-	{
-		using D3DShaderMacroList = std::vector<D3D_SHADER_MACRO>;
-
-		D3DBlob shader_blob;
-		D3DBlob error_blob;
-
-		UINT compile_flags = 0;
-#ifndef NDEBUG
-		compile_flags |= D3DCOMPILE_DEBUG;
 #endif
 
-		const char* source_data = input_data.data();
-		const std::string file_name = config.input_path.filename().generic_string();
-		const char* source_name = file_name.c_str();
+	bool compile_shader_dxc(const Configuration& config, const std::vector<char>& input_data, ShaderBundle& shader_bundle)
+	{
+#ifdef VADON_D3D_COMPILER
+		Microsoft::WRL::ComPtr<IDxcUtils> dxc_utils;
+		DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&dxc_utils));
 
-		D3DShaderMacroList shader_macros;
-		// TODO: get shader macros!
-		const D3D_SHADER_MACRO* shader_macro_ptr = (shader_macros.empty() == false) ? shader_macros.data() : nullptr;
+		Microsoft::WRL::ComPtr<IDxcCompiler3> dxc_compiler;
+		DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&dxc_compiler));
 
-		D3DIncludeImpl d3d_include(config);
+		std::vector<const WCHAR*> arguments;
+		// -E for the entry point (eg. 'main')
+		arguments.push_back(L"-E");
+		arguments.push_back(config.entrypoint.c_str());
 
-		const char* shader_target = get_d3d_shader_target_string(config.target);
+		// -T for the target profile (eg. 'ps_6_6')
+		arguments.push_back(L"-T");
+		arguments.push_back(get_d3d_shader_target_string(config.target));
 
-		HRESULT result = D3DCompile(source_data, input_data.size(), source_name, shader_macro_ptr, &d3d_include, config.entrypoint.c_str(), shader_target, compile_flags, 0, shader_blob.ReleaseAndGetAddressOf(), error_blob.ReleaseAndGetAddressOf());
-		if (FAILED(result))
+		if (config.is_debug == false)
 		{
-			if (error_blob != nullptr)
+			// Strip reflection data and pdbs (see later)
+			arguments.push_back(L"-Qstrip_debug");
+			arguments.push_back(L"-Qstrip_reflect");
+		}
+
+		arguments.push_back(DXC_ARG_WARNINGS_ARE_ERRORS); //-WX
+		arguments.push_back(DXC_ARG_DEBUG); //-Zi
+
+		for (const std::wstring& define : config.defines)
+		{
+			arguments.push_back(L"-D");
+			arguments.push_back(define.c_str());
+		}
+
+		DxcBuffer source_buffer;
+		source_buffer.Ptr = input_data.data();
+		source_buffer.Size = input_data.size();
+		source_buffer.Encoding = 0;
+
+		DXCIncludeImpl include_handler(config, dxc_utils);
+
+		ComPtr<IDxcResult> compile_result;
+		HRESULT hr = dxc_compiler->Compile(&source_buffer, arguments.data(), (uint32_t)arguments.size(), &include_handler, IID_PPV_ARGS(compile_result.GetAddressOf()));		
+
+		// Error Handling. Note that this will also include warnings unless disabled.
+		ComPtr<IDxcBlobUtf8> errors;
+		HRESULT errors_hr = compile_result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(errors.GetAddressOf()), nullptr);
+
+		if (FAILED(hr))
+		{
+			std::cerr << "Failure while running DXC!" << std::endl;
+			if (SUCCEEDED(errors_hr) && errors && errors->GetStringLength() > 0)
 			{
-				std::cerr << get_d3d_error_blob_message(error_blob);
+				std::cerr << (char*)errors->GetBufferPointer() << std::endl;
 			}
+			return false;
+		}
+		else
+		{
+			if (SUCCEEDED(errors_hr) && errors && errors->GetStringLength() > 0)
+			{
+				std::cout << "Warnings while running DXC!" << std::endl;
+				std::cout << (char*)errors->GetBufferPointer() << std::endl;
+			}
+		}
+
+		CompiledShader compiled_shader;
+		compiled_shader.api = "D3D12";
+		compiled_shader.extension = ".cso";
+				
+		ComPtr<IDxcBlob> shader_blob = nullptr;
+		ComPtr<IDxcBlobUtf16> shader_name = nullptr;
+
+		compile_result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&shader_blob), &shader_name);
+		if (shader_blob != nullptr)
+		{
+			compiled_shader.data.resize(shader_blob->GetBufferSize());
+			memcpy(compiled_shader.data.data(), shader_blob->GetBufferPointer(), shader_blob->GetBufferSize());
+
+			shader_bundle.shaders.push_back(compiled_shader);
+		}
+		else
+		{
+			std::cerr << "Failed to get shader binary data!";
 			return false;
 		}
 
 		// Add dependencies
-		auto& shader_includes = d3d_include.get_includes();
-		for (auto it = shader_includes.begin(); it != shader_includes.end(); ++it)
-		{
-			shader_bundle.dependencies.insert(*it);
-		}
-
-		CompiledShader& compiled_shader = shader_bundle.shaders.emplace_back();
-		compiled_shader.api = "D3D11";
-		compiled_shader.extension = ".cso";
-		compiled_shader.data.resize(shader_blob->GetBufferSize());
-
-		memcpy(compiled_shader.data.data(), shader_blob->GetBufferPointer(), shader_blob->GetBufferSize());
+		// TODO: use this in build system to catch when dependencies change and recompile shaders!
+		shader_bundle.dependencies = include_handler.get_includes();
+#endif
 		return true;
 	}
-#endif
 
 	bool compile_all(const Configuration& config, const std::vector<char>& input_data, ShaderBundle& shader_bundle)
 	{
 #ifdef VADON_D3D_COMPILER
-		if (compile_shader_d3d(config, input_data, shader_bundle) == false)
+		if (compile_shader_dxc(config, input_data, shader_bundle) == false)
 		{
 			return false;
 		}
@@ -425,87 +551,13 @@ R"(namespace {} {{
 		return ErrorCode::SUCCESS;
 	}
 
-	ErrorCode export_dependencies(const Configuration& config, const ShaderBundle& shader_bundle)
-	{
-		std::string dependency_list_string;
-
-		for (const auto& current_path : shader_bundle.dependencies)
-		{
-			if (dependency_list_string.empty() == false)
-			{
-				dependency_list_string += " ";
-			}
-			dependency_list_string += current_path.generic_string();
-		}
-
-		dependency_list_string = std::format("{} : {}", config.input_path.generic_string(), dependency_list_string);
-
-		const std::filesystem::path output_path = std::filesystem::path(config.output_path).replace_extension(".d").generic_string();
-		std::error_code filesystem_error_code;
-
-		std::filesystem::create_directories(output_path.parent_path(), filesystem_error_code);
-		if (filesystem_error_code)
-		{
-			return ErrorCode::FILE_ERROR;
-		}
-
-		std::ofstream output_file(output_path);
-		if (output_file.is_open() == false)
-		{
-			return ErrorCode::FILE_ERROR;
-		}
-
-		output_file.write(dependency_list_string.c_str(), dependency_list_string.length());
-		output_file.close();
-
-		return ErrorCode::SUCCESS;
-	}
-
 	ErrorCode main_internal(int argc, char* argv[])
 	{
-		// At minimum, we need the root dir, input, and output paths, target, and entrypoint
-		if (argc < 6)
-		{
-			// TODO: error log!
-			return ErrorCode::INVALID_ARGS;
-		}
-
-		// FIXME: the argument parsing should be a lot cleaner, this is just a quick-and-dirty solution
 		Configuration config;
-		config.root_path = std::filesystem::path(argv[1]).generic_string();
-		config.input_path = std::filesystem::path(argv[2]).generic_string();
-		config.output_path = std::filesystem::path(argv[3]).generic_string();
-
-		config.target = parse_shader_target(argv[4]);
-		if (config.target == ShaderTarget::INVALID)
+		const ErrorCode parse_result = config.parse_arguments(argc, argv);
+		if (parse_result != ErrorCode::SUCCESS)
 		{
-			return ErrorCode::INVALID_ARGS;
-		}
-
-		config.entrypoint = argv[5];
-
-		if (argc >= 7)
-		{
-			{
-				std::string_view output_setting_str = argv[6];
-				if (output_setting_str == "shader")
-				{
-					config.export_type = ExportType::SHADER_FILE;
-				}
-				else if (output_setting_str == "cpp")
-				{
-					config.export_type = ExportType::CPP_CODE;
-				}
-			}
-			if((config.export_type == ExportType::CPP_CODE) && (argc >= 8))
-			{
-				config.namespace_title = argv[7];
-			}
-		}
-
-		if (config.validate_paths() == false)
-		{
-			return ErrorCode::INVALID_PATH;
+			return parse_result;
 		}
 
 		std::vector<char> input_data;
@@ -536,11 +588,6 @@ R"(namespace {} {{
 		case ExportType::CPP_CODE:
 			result = export_cpp_code(config, shader_bundle);
 			break;
-		}
-
-		if (result == ErrorCode::SUCCESS)
-		{
-			result = export_dependencies(config, shader_bundle);
 		}
 
 		// TODO: log success!

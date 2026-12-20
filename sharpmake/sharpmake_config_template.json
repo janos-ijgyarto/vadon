@@ -1,3 +1,4 @@
 {
-	"sharpmakeExe" : "path/to/exe"
+	"sharpmakeExe" : "path/to/exe",
+	"vcpkgExe" : "path/to/exe"
 }
