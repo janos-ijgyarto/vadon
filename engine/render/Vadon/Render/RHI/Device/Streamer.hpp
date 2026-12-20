@@ -8,6 +8,7 @@ namespace Vadon::Render::RHI
 	struct StreamerDescription
 	{
 		uint32_t constant_buffer_size = 0;
+		uint32_t constant_buffer_view_size = 0; // FIXME: replace this with "aliases", i.e other buffer objects that just point CBVs at the streamer
 		BufferDescription dynamic_buffer_description;
 		uint32_t queued_frames = 1;
 		uint32_t capacity = 0;

@@ -78,9 +78,9 @@ namespace Vadon::Private::Render::Canvas
 		void update_shared_data(Vadon::Render::CommandBuffer& command_buffer);
 		void update_frame_data(const RenderContext& context);
 
-		void update_layers(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch);
-		void update_materials(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch);
-		void buffer_frame_data();
+		void update_layers(Vadon::Render::RHI::StreamerCopyBatch copy_batch);
+		void update_materials(Vadon::Render::RHI::StreamerCopyBatch copy_batch);
+		void buffer_frame_data(const RenderContext& context);
 
 		void set_item_layer_dirty(const ItemData& item);
 		void update_layer_items(LayerData& layer);
@@ -126,7 +126,8 @@ namespace Vadon::Private::Render::Canvas
 
 			std::vector<PrimitiveBatch> primitive_batches;
 
-			Vadon::Render::RHI::BufferOffset streamed_data_offset;
+			uint32_t streamed_camera_offset;
+			Vadon::Render::RHI::BufferOffset streamed_primitives;
 
 			bool is_valid() const { return primitive_batches.empty() == false; }
 
@@ -137,7 +138,8 @@ namespace Vadon::Private::Render::Canvas
 
 				primitive_batches.clear();
 
-				streamed_data_offset = Vadon::Render::RHI::BufferOffset{};
+				streamed_camera_offset = 0;
+				streamed_primitives = Vadon::Render::RHI::BufferOffset{};
 			}
 
 			void add_command(PrimitiveType primitive_type, const RenderState& render_state);

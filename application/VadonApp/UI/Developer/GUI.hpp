@@ -3,11 +3,19 @@
 #include <VadonApp/UI/Module.hpp>
 #include <VadonApp/UI/Developer/GUIElements.hpp>
 
+#include <VadonApp/Platform/Event/Event.hpp>
 #include <VadonApp/Platform/Input/Keyboard.hpp>
 #include <VadonApp/Platform/Input/Mouse.hpp>
 #include <VadonApp/Platform/Window/Window.hpp>
 
+#include <Vadon/Render/Frame/State.hpp>
+#include <Vadon/Render/RHI/Resource/Texture.hpp>
 #include <Vadon/Utilities/Enum/EnumClassBitFlag.hpp>
+#include <span>
+namespace Vadon::Render
+{
+	class CommandBuffer;
+}
 namespace VadonApp::UI::Developer
 {
 	struct GUIStyle
@@ -20,6 +28,50 @@ namespace VadonApp::UI::Developer
 	{
 		// TODO: implement other style vars!
 		CHILD_BORDER_SIZE
+	};
+
+	struct GUIPlatformParameters
+	{
+		uint64_t performance_frequency;
+		bool mouse_global_state;
+	};
+
+	struct GUIPlatformMouseState
+	{
+		Vadon::Math::Vector2i position;
+	};
+
+	struct GUIPlatformWindowState
+	{
+		Vadon::Math::Vector2i position;
+		Vadon::Math::Vector2i size;
+		Vadon::Math::Vector2i drawable_size;
+		bool minimized;
+		bool focused;
+	};
+
+	struct GUIPlatformState
+	{
+		GUIPlatformMouseState mouse;
+		GUIPlatformWindowState window;
+		std::span<const VadonApp::Platform::PlatformEvent> events;
+		uint64_t performance_counter;
+	};
+
+	struct GUIPlatformFeedback
+	{
+		VadonApp::Platform::Cursor requested_cursor;
+		bool show_cursor = true;
+
+		bool warp_mouse = false;
+		Vadon::Math::Vector2i mouse_warp_pos = { 0, 0 };
+	};
+
+	struct GUIRenderContext
+	{
+		// TODO: scissor/etc?
+		Vadon::Render::Viewport viewport;
+		Vadon::Render::RHI::TextureHandle target;
 	};
 
 	// Developer GUI, primarily based on ImGui
@@ -53,18 +105,19 @@ namespace VadonApp::UI::Developer
 		virtual IOFlags get_io_flags() const = 0;
 		virtual GUIStyle get_style() const = 0;
 
-		// FIXME: currently we need to specify the window associated with the GUI
 		virtual void set_platform_window(VadonApp::Platform::WindowHandle window_handle) = 0;
+		virtual void set_platform_parameters(const GUIPlatformParameters& platform_params) = 0;
+		virtual void set_clipboard_text(std::string_view text) = 0;
+		virtual GUIPlatformFeedback get_platform_feedback() const = 0;
 
-		// FIXME:
-		// - Decouple from specific window
-		// - Allow rendering to arbitrary target
-		// - Just generate draw commands, have client code render it?
+		// NOTE: helper functions when we trivially want to use the PlatformInterface
+		virtual GUIPlatformState gather_platform_interface_state() = 0;
+		virtual void apply_platform_interface_feedback(const GUIPlatformFeedback& feedback) = 0;
 
-		virtual void start_frame() = 0; // Start the frame (must be called before any GUI objects are drawn)
+		virtual void start_frame(const GUIPlatformState& platform_state) = 0; // Start the frame (must be called before any GUI objects are drawn)
 		virtual void end_frame() = 0; // End the frame (must be called to prepare for rendering)
 
-		virtual void render() = 0; // Render the last frame directly (NOTE: this function assumes the shader and render target are set)
+		virtual void render(Vadon::Render::CommandBuffer& command_buffer, const GUIRenderContext& context) = 0; // Render the last frame directly
 
 		// TODO: revise multithreaded rendering by getting a "render context", drawing to it, then returning it!
 

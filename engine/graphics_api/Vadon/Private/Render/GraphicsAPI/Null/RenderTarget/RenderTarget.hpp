@@ -3,7 +3,7 @@
 #include <Vadon/Render/GraphicsAPI/RenderTarget/RenderTarget.hpp>
 namespace Vadon::Private::Render::Null
 {
-	using Viewport = Vadon::Render::Viewport;
+	using Viewport = Vadon::Render::LegacyViewport;
 
 	using PlatformWindowHandle = Vadon::Render::PlatformWindowHandle;
 

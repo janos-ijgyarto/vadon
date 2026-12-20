@@ -1,4 +1,4 @@
-#include <Vadon/Render/Utilities/Common.hlsl>
+#include "Vadon/Render/Utilities/Common.hlsl"
 
 #ifndef MAX_LAYER_COUNT
 #define MAX_LAYER_COUNT 4096
@@ -13,8 +13,14 @@ static const uint c_primitive_type_sprite = 4;
 static const uint c_layer_index_width = 8;
 static const uint c_material_index_width = 16;
 
-static const uint c_layer_index_mask = (1 << c_layer_index_width) - 1;
-static const uint c_material_index_mask = (1 << c_material_index_width) - 1;
+static const uint c_layer_index_mask = (1U << c_layer_index_width) - 1U;
+static const uint c_material_index_mask = (1U << c_material_index_width) - 1U;
+
+struct PrimitiveHeader
+{
+    uint info;
+    uint textures[3];
+};
 
 struct PrimitiveInfo
 {
@@ -23,17 +29,17 @@ struct PrimitiveInfo
     uint material;
 };
 
-PrimitiveInfo create_primitive_info(uint data)
+PrimitiveInfo create_primitive_info(PrimitiveHeader header)
 {
     PrimitiveInfo info;
-    info.type = data >> (c_layer_index_width + c_material_index_width);
-    info.material = (data >> c_layer_index_width) & c_material_index_mask;
-    info.layer = data & c_layer_index_mask;
+    info.type = header.info >> (c_layer_index_width + c_material_index_width);
+    info.material = (header.info >> c_layer_index_width) & c_material_index_mask;
+    info.layer = header.info & c_layer_index_mask;
     
     return info;
 }
 
-static const uint c_layer_view_agnostic = 1 << 0;
+static const uint c_layer_view_agnostic = 1U << 0U;
 
 struct LayerData
 {
@@ -42,7 +48,7 @@ struct LayerData
     uint flags;
 };
 
-static const uint c_sdf_flags_enabled = 1 << 0;
+static const uint c_sdf_flags_enabled = 1U << 0U;
 
 struct SDF
 {
@@ -52,33 +58,35 @@ struct SDF
     uint _padding;
 };
 
-cbuffer View : register(b0)
+struct RootConstants
 {
-    struct
-    {        
-        float4x4 view_projection;
-        float4x4 projection;
-    } View;
-}
+    uint layer_buffer;
+    uint material_buffer;
+    uint default_sampler;
+    uint primitive_buffer;
+    uint primitive_base_offset;
+    uint3 _padding;
+};
 
-cbuffer LayerBuffer : register(b1)
+ConstantBuffer<RootConstants> root_constants : register(b0, space0);
+
+struct Camera
 {
-    struct
-    {
-        LayerData layers[MAX_LAYER_COUNT];
-    } LayerBuffer;
-}
+    float4x4 view_projection;
+    float4x4 projection;
+};
+
+ConstantBuffer<Camera> camera : register(b1, space0);
+
+struct CanvasLayers
+{
+    LayerData layers[MAX_LAYER_COUNT];
+};
 
 struct Material
 {
     SDF sdf;
 };
-
-StructuredBuffer<Material> material_buffer : register(t0);
-StructuredBuffer<float4> primitive_buffer : register(t1);
-
-sampler main_sampler : register(s2);
-Texture2D main_texture : register(t2);
 
 struct PS_INPUT
 {
@@ -87,10 +95,11 @@ struct PS_INPUT
     float2 uv0 : TEXCOORD0;
     float2 uv1 : TEXCOORD1;
     nointerpolation uint info : PRIMITIVE_INFO;
+    nointerpolation uint texidx : TEX_INDEX;
 };
 
 #define PRIMITIVE_INDEX_DATA_OFFSET_WIDTH 24
-#define PRIMITIVE_OFFSET_MASK ((1 << PRIMITIVE_INDEX_DATA_OFFSET_WIDTH) - 1);
+#define PRIMITIVE_OFFSET_MASK ((1 << PRIMITIVE_INDEX_DATA_OFFSET_WIDTH) - 1)
 
 struct PrimitiveVertex
 { 
@@ -100,57 +109,65 @@ struct PrimitiveVertex
 
 struct TrianglePrimitiveData
 {
-    uint info;
-    uint3 color;
     PrimitiveVertex points[3];
+    uint3 color;
+    uint _padding;
 };
 
 struct PrimitiveRectangle
 {
     float2 position;
-    float2 size;    
+    float2 size;
 };
 
 struct RectanglePrimitiveData
 {
-    uint info;
+    PrimitiveRectangle dimensions;
+
     uint color;
     float thickness;
     float rotation;
-
-    PrimitiveRectangle dimensions;
+    uint _padding;
 };
 
 struct CirclePrimitiveData
 {
-    uint info;
     float2 position;
     uint color;
     float radius;
-    float3 _padding; // TODO: use for extra info?
     PrimitiveRectangle uv_dimensions;
 };
 
 struct SpritePrimitiveData
 {
-    uint info;
     uint color;
     float rotation;
-    uint _padding;
+    uint _padding[2];
 
     PrimitiveRectangle dimensions;
     PrimitiveRectangle uv_dimensions;
 };
 
-uint get_primitive_data_offset(uint index)
+uint get_primitive_header_offset(uint index)
 {
-    return index & PRIMITIVE_OFFSET_MASK;
+    return (index & PRIMITIVE_OFFSET_MASK) + root_constants.primitive_base_offset;
 }
 
-uint get_primitive_info_uint(uint index)
+ByteAddressBuffer get_primitive_buffer()
 {
-    const float4 data = primitive_buffer[get_primitive_data_offset(index)];
-    return asuint(data.x);
+    ByteAddressBuffer primitive_buffer = ResourceDescriptorHeap[root_constants.primitive_buffer];
+    return primitive_buffer;
+}
+
+PrimitiveHeader get_primitive_header(uint index)
+{
+    ByteAddressBuffer primitive_buffer = get_primitive_buffer();
+    return primitive_buffer.Load<PrimitiveHeader>(get_primitive_header_offset(index));
+}
+
+uint get_primitive_data_offset(uint index)
+{
+    return get_primitive_header_offset(index) + 16;
 }
 
 uint get_primitive_vertex_index(uint index)
@@ -160,26 +177,10 @@ uint get_primitive_vertex_index(uint index)
 
 TrianglePrimitiveData unpack_triangle_data(uint vertex_index)
 {
-    TrianglePrimitiveData triangle_data;
-
-    // Extract all the parts from the buffer
     const uint triangle_data_offset = get_primitive_data_offset(vertex_index);
-    
-    const float4 triangle_data0 = primitive_buffer[triangle_data_offset];
-    triangle_data.info = asuint(triangle_data0.x);
-    triangle_data.color = asuint(triangle_data0.yzw);
-    
-    for (int i = 0; i < 3; ++i)
-    {
-        const float4 triangle_vertex_data = primitive_buffer[triangle_data_offset + 1 + i];
-        PrimitiveVertex current_vertex;
-        current_vertex.position = triangle_vertex_data.xy;
-        current_vertex.uv = triangle_vertex_data.zw;
-        
-        triangle_data.points[i] = current_vertex;
-    }
-    
-    return triangle_data;
+
+    ByteAddressBuffer primitive_buffer = get_primitive_buffer();
+    return primitive_buffer.Load<TrianglePrimitiveData>(triangle_data_offset);
 }
 
 void get_triangle_vertex(uint vertex_index, out PS_INPUT output)
@@ -196,69 +197,26 @@ void get_triangle_vertex(uint vertex_index, out PS_INPUT output)
 
 RectanglePrimitiveData unpack_rectangle_data(uint vertex_index)
 {
-    RectanglePrimitiveData rectangle_data;
-    
-    // Extract all the parts from the buffer
     const uint rectangle_data_offset = get_primitive_data_offset(vertex_index);
-    
-    const float4 rectangle_data0 = primitive_buffer[rectangle_data_offset];
-    rectangle_data.info = asuint(rectangle_data0.x);
-    rectangle_data.color = asuint(rectangle_data0.y);
-    rectangle_data.thickness = rectangle_data0.z;
-    rectangle_data.rotation = rectangle_data0.w;
-    
-    const float4 rectangle_data1 = primitive_buffer[rectangle_data_offset + 1];
-    rectangle_data.dimensions.position = rectangle_data1.xy;
-    rectangle_data.dimensions.size = rectangle_data1.zw;
 
-    return rectangle_data;
+    ByteAddressBuffer primitive_buffer = get_primitive_buffer();
+    return primitive_buffer.Load<RectanglePrimitiveData>(rectangle_data_offset);
 }
 
 CirclePrimitiveData unpack_circle_data(uint vertex_index)
 {
-    CirclePrimitiveData circle_data;
-    
-    // Extract all the parts from the buffer
     const uint circle_data_offset = get_primitive_data_offset(vertex_index);
     
-    const float4 circle_data0 = primitive_buffer[circle_data_offset];
-    circle_data.info = asuint(circle_data0.x);
-    circle_data.position = circle_data0.yz;
-    circle_data.color = asuint(circle_data0.w);
-    
-    const float4 circle_data1 = primitive_buffer[circle_data_offset + 1];
-    circle_data.radius = circle_data1.x;
-    circle_data._padding = circle_data1.yzw;
-        
-    const float4 circle_data2 = primitive_buffer[circle_data_offset + 2];
-    circle_data.uv_dimensions.position = circle_data2.xy;
-    circle_data.uv_dimensions.size = circle_data2.zw;
-
-    return circle_data;
+    ByteAddressBuffer primitive_buffer = get_primitive_buffer();
+    return primitive_buffer.Load<CirclePrimitiveData>(circle_data_offset);
 }
 
 SpritePrimitiveData unpack_sprite_data(uint vertex_index)
 {
-    SpritePrimitiveData sprite_data;
-    
-    // Extract all the parts from the buffer
     const uint sprite_data_offset = get_primitive_data_offset(vertex_index);
     
-    const float4 sprite_data0 = primitive_buffer[sprite_data_offset];
-    sprite_data.info = asuint(sprite_data0.x);
-    sprite_data.color = asuint(sprite_data0.y);
-    sprite_data.rotation = sprite_data0.z;
-    sprite_data._padding = asuint(sprite_data0.w);
-    
-    const float4 sprite_data1 = primitive_buffer[sprite_data_offset + 1];
-    sprite_data.dimensions.position = sprite_data1.xy;
-    sprite_data.dimensions.size = sprite_data1.zw;
-    
-    const float4 sprite_data2 = primitive_buffer[sprite_data_offset + 2];
-    sprite_data.uv_dimensions.position = sprite_data2.xy;
-    sprite_data.uv_dimensions.size = sprite_data2.zw;
-
-    return sprite_data;
+    ByteAddressBuffer primitive_buffer = get_primitive_buffer();
+    return primitive_buffer.Load<SpritePrimitiveData>(sprite_data_offset);
 }
 
 static const float2 c_rectangle_offsets[] = { float2(-1, 1), float2(1, 1), float2(-1, -1), float2(1, -1) };
@@ -330,11 +288,11 @@ void get_circle_vertex(uint vertex_index, out PS_INPUT output)
 }
 
 PS_INPUT vs_main(uint vertex_index : SV_VertexID)
-{
+{    
     PS_INPUT output;
-    uint primitive_info_value = get_primitive_info_uint(vertex_index);
+    PrimitiveHeader primitive_header = get_primitive_header(vertex_index);
     
-    const PrimitiveInfo primitive_info = create_primitive_info(primitive_info_value);
+    const PrimitiveInfo primitive_info = create_primitive_info(primitive_header);
     
     switch (primitive_info.type)
     {
@@ -363,26 +321,31 @@ PS_INPUT vs_main(uint vertex_index : SV_VertexID)
             break;
     }
     
-    const LayerData layer_data = LayerBuffer.layers[primitive_info.layer];
+    ConstantBuffer<CanvasLayers> layers_cbuffer = ResourceDescriptorHeap[root_constants.layer_buffer];
+    const LayerData layer_data = layers_cbuffer.layers[primitive_info.layer];
     
     output.pos.xy += layer_data.offset;
     output.pos.xy *= layer_data.scale;
     if(layer_data.flags & c_layer_view_agnostic)
     {
-        output.pos.xy = mul(output.pos, View.projection).xy;
+        output.pos.xy = mul(output.pos, camera.projection).xy;
     }
     else
     {
-        output.pos.xy = mul(output.pos, View.view_projection).xy;
+        output.pos.xy = mul(output.pos, camera.view_projection).xy;
     }
-    output.info = primitive_info_value;
+    output.info = primitive_header.info;
+    output.texidx = primitive_header.textures[0];
     return output;
 }
 
 float4 get_sdf_color(PS_INPUT input, Material material)
 {
+    Texture2D texture = ResourceDescriptorHeap[input.texidx];
+    SamplerState default_sampler = SamplerDescriptorHeap[root_constants.default_sampler];
+
     // FIXME: should we just drop the pixel altogether if the SDF alpha value is too low?;
-    const float distance = main_texture.Sample(main_sampler, input.uv0).x;
+    const float distance = texture.Sample(default_sampler, input.uv0).x;
     const float edge_width = material.sdf.edge_width_factor * fwidth(distance);
     
     const float opacity = smoothstep(material.sdf.edge_distance - edge_width, material.sdf.edge_distance + edge_width, distance);
@@ -392,7 +355,11 @@ float4 get_sdf_color(PS_INPUT input, Material material)
 
 float4 ps_main(PS_INPUT input) : SV_Target
 {
-    const PrimitiveInfo primitive_info = create_primitive_info(input.info);
+    PrimitiveHeader primitive_header;
+    primitive_header.info = input.info;
+    primitive_header.textures[0] = input.texidx;
+    
+    const PrimitiveInfo primitive_info = create_primitive_info(primitive_header);
     
     if (primitive_info.type == c_primitive_type_circle)
     {
@@ -403,8 +370,13 @@ float4 ps_main(PS_INPUT input) : SV_Target
         }
     }
     
+    Texture2D texture = ResourceDescriptorHeap[input.texidx];
+    SamplerState default_sampler = SamplerDescriptorHeap[root_constants.default_sampler];
+
+    StructuredBuffer<Material> material_buffer = ResourceDescriptorHeap[root_constants.material_buffer];
     const Material material = material_buffer[primitive_info.material];
-    float4 result = (material.sdf.flags & c_sdf_flags_enabled) ? get_sdf_color(input, material) : (input.col * main_texture.Sample(main_sampler, input.uv0.xy));
+    
+    float4 result = (material.sdf.flags & c_sdf_flags_enabled) ? get_sdf_color(input, material) : (input.col * texture.Sample(default_sampler, input.uv0.xy));
     
     // Discard pixel if alpha is under certain value
     // FIXME: should be configurable?

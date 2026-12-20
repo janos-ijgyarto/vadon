@@ -6,6 +6,8 @@
 namespace nri
 {
 	struct CoreInterface;
+	struct DescriptorHeap;
+	struct DescriptorHeapInterface;
 	struct Streamer;
 	struct StreamerInterface;
 }
@@ -19,7 +21,7 @@ namespace Vadon::Private::Render::RHI::NRI
 	using BufferHandle = Vadon::Render::RHI::BufferHandle;
 	using BufferOffset = Vadon::Render::RHI::BufferOffset;
 	using BufferUsage = Vadon::Render::RHI::BufferUsage;
-	using BufferAccessState = Vadon::Render::RHI::BufferAccessState;
+	using AccessStage = Vadon::Render::RHI::AccessStage;
 	using BufferUploadDescription = Vadon::Render::RHI::BufferUploadDescription;
 
 	using CommandAllocatorHandle = Vadon::Render::RHI::CommandAllocatorHandle;
@@ -45,10 +47,11 @@ namespace Vadon::Private::Render::RHI::NRI
 	using StreamTextureDataDescription = Vadon::Render::RHI::StreamTextureDataDescription;
 
 	using TextureDescription = Vadon::Render::RHI::TextureDescription;
-	using TextureAccessState = Vadon::Render::RHI::TextureAccessState;
 	using TextureHandle = Vadon::Render::RHI::TextureHandle;
 	using TextureUsage = Vadon::Render::RHI::TextureUsage;
 	using TextureUploadDescription = Vadon::Render::RHI::TextureUploadDescription;
+	using TextureSubresourceStateUpdate = Vadon::Render::RHI::TextureSubresourceStateUpdate;
+	using AccessLayoutStage = Vadon::Render::RHI::AccessLayoutStage;
 
 	using WindowHandle = Vadon::Render::RHI::WindowHandle;
 	using WindowDescription = Vadon::Render::RHI::WindowDescription;
@@ -62,9 +65,11 @@ namespace Vadon::Private::Render::RHI::NRI
 
 		BufferHandle create_buffer(const BufferDescription& description) override;
 		uint32_t get_buffer_heap_index(BufferHandle buffer_handle, BufferUsage usage) const override;
-		BufferAccessState get_buffer_access_state(BufferHandle buffer_handle) const override;
-		void set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state) override;
+		AccessStage get_buffer_access_state(BufferHandle buffer_handle) const override;
+		void set_buffer_access_state(BufferHandle buffer_handle, const AccessStage& access_state) override;
 		void remove_buffer(BufferHandle buffer_handle) override;
+
+		nri::Descriptor* get_nri_buffer_descriptor(BufferHandle buffer_handle, BufferUsage usage) const;
 
 		CommandAllocatorHandle create_command_allocator(QueueHandle queue_handle) override;
 		void reset_command_allocator(CommandAllocatorHandle allocator_handle) override;
@@ -85,6 +90,7 @@ namespace Vadon::Private::Render::RHI::NRI
 		void remove_sampler(SamplerHandle sampler_handle) override;
 
 		StreamerHandle create_streamer(const StreamerDescription& description) override;
+		BufferHandle get_streamer_constant_buffer(StreamerHandle streamer_handle) const override;
 		uint32_t stream_constant_data(StreamerHandle streamer_handle, const void* data, uint32_t data_size) override;
 		StreamerCopyBatch begin_streamer_copy_batch(StreamerHandle streamer_handle) override;
 		BufferOffset stream_buffer_data(StreamerHandle streamer_handle, const StreamBufferDataDescription& description) override;
@@ -99,6 +105,9 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri::Texture* get_nri_texture(TextureHandle texture_handle);
 		nri::Descriptor* get_nri_texture_rtv(TextureHandle texture_handle);
 
+		nri::PipelineLayout* get_shared_layout() const;
+		nri::DescriptorHeap* get_descriptor_heap() const;
+
 		static nri::PlaneBits get_nri_plane_bits(Vadon::Render::RHI::PlaneFlags planes);
 
 		static nri::AccessStage to_nri_access_stage(const Vadon::Render::RHI::AccessStage& access_stage);
@@ -108,9 +117,10 @@ namespace Vadon::Private::Render::RHI::NRI
 		void remove_graphics_shader(GraphicsShaderHandle shader_handle) override;
 
 		TextureHandle create_texture(const TextureDescription& description) override;
+		TextureDescription get_texture_description(TextureHandle texture_handle) const override;
 		uint32_t get_texture_heap_index(TextureHandle texture_handle, TextureUsage usage) const override;
-		TextureAccessState get_texture_access_state(TextureHandle texture_handle) const override;
-		void set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state) override;
+		std::span<const AccessLayoutStage> get_texture_subresource_states(TextureHandle texture_handle) const override;
+		void set_texture_subresource_states(TextureHandle texture_handle, const TextureSubresourceStateUpdate& state_update) override;
 		void remove_texture(TextureHandle texture_handle) override;
 
 		QueueHandle get_queue(QueueType type, uint32_t index) override;
@@ -119,14 +129,16 @@ namespace Vadon::Private::Render::RHI::NRI
 		void upload_resource_data(QueueHandle queue_handle, std::span<BufferUploadDescription> buffers, std::span<TextureUploadDescription> textures) override;
 
 		WindowHandle create_window(const WindowDescription& description) override;
-		WindowTexture get_window_next_texture(WindowHandle window_handle, uint32_t frame_count) override;
-		void resize_window(WindowHandle window_handle, uint32_t width, uint32_t height) override;
+		WindowDescription get_window_description(WindowHandle window_handle) const override;
+		WindowTexture get_window_next_texture(WindowHandle window_handle, uint64_t frame_count) override;
+		void resize_window(WindowHandle window_handle, uint16_t width, uint16_t height) override;
 		void present_window(WindowHandle window_handle, const WindowTexture& acquired_texture) override;
 		void remove_window(WindowHandle window_handle) override;
 
 		void wait_idle() override;
 
 		nri::CoreInterface& get_nri_core_interface();
+		nri::DescriptorHeapInterface& get_nri_heap_interface();
 		nri::StreamerInterface& get_nri_streamer_interface();
 
 		bool initialize();

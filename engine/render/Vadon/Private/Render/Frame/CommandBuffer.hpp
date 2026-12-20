@@ -26,9 +26,6 @@ namespace Vadon::Private::Render
 
 	using CommandDataHandle = Vadon::Render::CommandDataHandle;
 
-	using StreamerCopyBatch = Vadon::Render::StreamerCopyBatch;
-	using StreamBufferDataCommand = Vadon::Render::StreamBufferDataCommand;
-
 	class CommandBuffer : public Vadon::Render::CommandBuffer
 	{
 	public:
@@ -45,11 +42,11 @@ namespace Vadon::Private::Render
 			COMPUTE,
 			RENDER_PASS_BEGIN,
 			RENDER_PASS_END,
+			SET_ROOT_BUFFER,
 			COPY_PASS_BEGIN,
 			COPY_PASS_END,
-			STREAMER_COPY_BATCH,
-			STREAM_BUFFER_DATA,
-			COPY_STREAMED_DATA,
+			STREAMER_COPY_DATA,
+			STREAMER_END_FRAME,
 			CLEAR_TARGETS,
 			SCISSOR,
 			VIEWPORT
@@ -88,6 +85,12 @@ namespace Vadon::Private::Render
 			m_state = CommandBufferState::IDLE;
 		}
 
+		void set_root_buffer(const Vadon::Render::RHI::SetRootBufferDescription& description) override
+		{
+			VADON_ASSERT(m_state == CommandBufferState::RENDER_PASS, "Invalid state!");
+			allocate_command(description, CommandType::SET_ROOT_BUFFER);
+		}
+
 		void begin_copy_pass(const CopyPassCommand& pass) override;
 		void end_copy_pass()
 		{
@@ -96,15 +99,14 @@ namespace Vadon::Private::Render
 			m_state = CommandBufferState::IDLE;
 		}
 
-		StreamerCopyBatch begin_copy_batch(Vadon::Render::RHI::StreamerHandle streamer_handle) override;
-		void stream_buffer_data(const StreamBufferDataCommand& command) override;
-		void copy_streamed_data(Vadon::Render::RHI::StreamerHandle streamer_handle, StreamerCopyBatch copy_batch) override;
+		void copy_streamed_data(Vadon::Render::RHI::StreamerHandle streamer_handle, Vadon::Render::RHI::StreamerCopyBatch copy_batch) override;
+		void end_streamer_frame(Vadon::Render::RHI::StreamerHandle streamer_handle) override { internal_allocate_command(&streamer_handle, sizeof(Vadon::Render::RHI::StreamerHandle), CommandType::STREAMER_END_FRAME); }
 
-		void clear_targets(std::span<Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles) override;
+		void clear_targets(std::span<const Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<const Vadon::Math::RectangleInt> rectangles) override;
 
-		void set_scissors(std::span<Vadon::Render::ScissorRectangle> scissors) override { internal_allocate_command(scissors.data(), scissors.size_bytes(), CommandType::SCISSOR); }
+		void set_scissors(std::span<const Vadon::Render::ScissorRectangle> scissors) override { internal_allocate_command(scissors.data(), scissors.size_bytes(), CommandType::SCISSOR); }
 
-		void set_viewports(std::span<Vadon::Render::Viewport> viewports) override { internal_allocate_command(viewports.data(), viewports.size_bytes(), CommandType::VIEWPORT); }
+		void set_viewports(std::span<const Vadon::Render::Viewport> viewports) override { internal_allocate_command(viewports.data(), viewports.size_bytes(), CommandType::VIEWPORT); }
 
 		void dispatch(Vadon::Render::RHI::CommandList& rhi_command_list) override;
 		void clear() override;
@@ -139,10 +141,8 @@ namespace Vadon::Private::Render
 
 		GraphicsState m_last_graphics_state;
 
-		std::unordered_map<uint64_t, Vadon::Render::RHI::BufferAccessState> m_buffer_states;
-		std::unordered_map<uint64_t, Vadon::Render::RHI::TextureAccessState> m_texture_states;
-
-		std::vector<Vadon::Render::RHI::StreamerCopyBatch> m_streamer_copy_batches;
+		std::unordered_map<uint64_t, Vadon::Render::RHI::AccessStage> m_buffer_states;
+		std::unordered_map<uint64_t, Vadon::Render::RHI::AccessLayoutStage> m_texture_states;
 	};
 }
 #endif

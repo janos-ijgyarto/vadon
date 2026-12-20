@@ -9,6 +9,7 @@ namespace Vadon::Private::Render::RHI::Null
 	using DrawIndexedDescription = Vadon::Render::RHI::DrawIndexedDescription;
 	using IndexType = Vadon::Render::RHI::IndexType;
 	using SetRootConstantsDescription = Vadon::Render::RHI::SetRootConstantsDescription;
+	using SetRootBufferDescription = Vadon::Render::RHI::SetRootBufferDescription;
 	using ClearTargetDescription = Vadon::Render::RHI::ClearTargetDescription;
 
 	class CommandList : public Vadon::Render::RHI::CommandList
@@ -32,6 +33,7 @@ namespace Vadon::Private::Render::RHI::Null
 
 		void set_graphics_shader(GraphicsShaderHandle shader_handle) override;
 		void set_root_constants(const SetRootConstantsDescription& description) override;
+		void set_root_buffer(const SetRootBufferDescription& description) override;
 
 		void set_index_buffer(BufferHandle buffer_handle, uint64_t offset, IndexType index_type) override;
 

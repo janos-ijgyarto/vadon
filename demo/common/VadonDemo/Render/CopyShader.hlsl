@@ -1,3 +1,12 @@
+struct RootConstants
+{
+    uint texture_index;
+    uint sampler_index;
+    uint2 _padding;
+};
+
+ConstantBuffer<RootConstants> root_constants : register(b0, space0);
+
 struct VS_OUTPUT
 {
     float4 screen_position : SV_POSITION;
@@ -17,12 +26,12 @@ VS_OUTPUT vs_main(uint vertex_id : SV_VertexID)
     return output;
 }
 
-sampler main_sampler : register(s0);
-Texture2D main_texture : register(t0);
-
 #define PS_INPUT VS_OUTPUT
 
 float4 ps_main(PS_INPUT input) : SV_Target
 {
-    return main_texture.Sample(main_sampler, input.uv);
+    Texture2D texture = ResourceDescriptorHeap[root_constants.texture_index];
+    SamplerState sampler = SamplerDescriptorHeap[root_constants.sampler_index];
+
+    return texture.Sample(sampler, input.uv);
 }

@@ -3,11 +3,6 @@
 
 #include <VadonApp/Core/Application.hpp>
 
-// FIXME: decouple from platform interface!
-// Client code should decide explicitly when to update
-// Dev GUI with new platform events
-// TODO: possible check before new frame to determine if
-// Platform events were provided (empty is valid as long as it was passed in)
 #include <VadonApp/Platform/PlatformInterface.hpp>
 
 #include <VadonApp/Private/UI/Developer/ImGui/GUIElements.hpp>
@@ -17,23 +12,18 @@
 
 #include <VadonApp/UI/Developer/IconsFontAwesome7.h>
 
-#include <Vadon/Core/Configuration.hpp>
-#include <Vadon/Core/Task/TaskSystem.hpp>
-
 #include <Vadon/Math/Matrix.hpp>
 
-// FIXME: decouple from renderer backend
-// We should just provide command list, let client code manage initialization and dispatch
-#include <Vadon/Render/GraphicsAPI/GraphicsAPI.hpp>
-#include <Vadon/Render/GraphicsAPI/Buffer/BufferSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Pipeline/PipelineSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/RenderTarget/RenderTargetSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Resource/ResourceSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Shader/ShaderSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Texture/TextureSystem.hpp>
+#include <Vadon/Render/Frame/CommandBuffer.hpp>
+#include <Vadon/Render/Frame/Draw.hpp>
+
+#include <Vadon/Render/RHI/RHISystem.hpp>
+#include <Vadon/Render/RHI/Device/Device.hpp>
+#include <Vadon/Render/RHI/Resource/Sampler.hpp>
 
 #include <Vadon/Render/Utilities/EmbeddedShader.hpp>
 
+#include <Vadon/Utilities/Data/Alignment.hpp>
 #include <Vadon/Utilities/Data/DataUtilities.hpp>
 #include <Vadon/Utilities/Data/Visitor.hpp>
 
@@ -273,75 +263,42 @@ namespace VadonApp::Private::UI::Developer::ImGUI
             return imgui_flags;
         }
 
-        constexpr int32_t INIT_VERTEX_BUFFER_CAPACITY = 5000;
-        constexpr int32_t INIT_INDEX_BUFFER_CAPACITY = 5000;
+        void imgui_process_text_input_event(const VadonApp::Platform::TextInputEvent& text_event)
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddInputCharactersUTF8(text_event.text);
+        }
 
-        struct VertexConstantBuffer
+        struct alignas(16) ImGuiRootConstants
+        {
+            uint32_t texture_index;
+            uint32_t sampler_index;
+            uint32_t vertex_buffer;
+            uint32_t vertex_offset;
+        };
+
+        struct alignas(16) ShaderVertexConstants
         {
             Vadon::Math::Matrix4 model_view_projection;
-        };
-
-        struct DrawCommand
-        {
-            Vadon::Render::DrawCommand draw_command;
-
-            ImVec2 clip_min;
-            ImVec2 clip_max;
-
-            Vadon::Render::SRVHandle texture_srv_handle;
-        };
-
-        using DrawCommandBuffer = std::vector<DrawCommand>;
-
-        struct DrawCommandList
-        {
-            int32_t vertex_count = 0;
-            int32_t index_count = 0;
-
-            DrawCommandBuffer command_buffer;
-        };
-
-        using DrawCommandListBuffer = std::vector<DrawCommandList>;
-
-        struct DrawData
-        {
-            std::vector<ImDrawVert> vertex_data;
-            std::vector<ImDrawIdx> index_data;
-
-            ImVec2 display_position;
-            ImVec2 display_size = ImVec2(-1, -1); // Start with empty
-
-            // FIXME: optimize further using a fully flattened array?
-            DrawCommandListBuffer command_lists;
-
-            void swap(DrawData& other)
-            {
-                vertex_data.swap(other.vertex_data);
-                index_data.swap(other.index_data);
-                command_lists.swap(other.command_lists);
-
-                // Use swap to make sure the order doesn't matter
-                std::swap(display_position, other.display_position);
-                std::swap(display_size, other.display_size);
-            }
-
-            bool is_valid() const
-            {
-                if (display_size.x <= 0.0f || display_size.y <= 0.0f)
-                {
-                    return false;
-                }
-
-                return true;
-            }
         };
     }
 
     struct GUISystem::Internal
     {
+        static constexpr uint32_t c_init_streamer_capacity = 4096;
+
         GUISystem& m_gui_system;
 
-        DrawData m_draw_data;
+        Vadon::Render::RHI::GraphicsShaderHandle m_shader;
+        Vadon::Render::RHI::StreamerHandle m_streamer;
+        Vadon::Render::RHI::TextureHandle m_fonts_texture;
+        Vadon::Render::RHI::SamplerHandle m_sampler;
+
+        std::unordered_map<size_t, Vadon::Render::RHI::TextureHandle> m_texture_lookup;
+        size_t m_texture_counter;
+
+        Vadon::Render::RHI::BufferOffset m_streamed_draw_data;
+        uint32_t m_streamed_constants_offset;
 
         Internal(GUISystem& gui_system)
             : m_gui_system(gui_system)
@@ -349,124 +306,28 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 
         }
 
-        bool write_draw_data(DrawData& draw_data)
+        void render(Vadon::Render::CommandBuffer& command_buffer, const GUIRenderContext& context)
         {
             ImDrawData* imgui_draw_data = ImGui::GetDrawData();
-            draw_data.display_size = imgui_draw_data->DisplaySize;
-
-            if (!draw_data.is_valid())
-            {
-                // Nothing to draw
-                return false;
-            }
-
-            draw_data.display_position = imgui_draw_data->DisplayPos;
-
-            // Gather the vertex data and commands
-            // FIXME: cache might prefer it if we're only poking specific buffers at a time?
-            std::vector<ImDrawVert>& vertex_data = draw_data.vertex_data;
-            vertex_data.clear();
-            vertex_data.reserve(imgui_draw_data->TotalVtxCount);
-
-            std::vector<ImDrawIdx>& index_data = draw_data.index_data;
-            index_data.clear();
-            index_data.reserve(imgui_draw_data->TotalIdxCount);
-
-            DrawCommandListBuffer& command_lists = draw_data.command_lists;
-            command_lists.clear();
-            command_lists.reserve(imgui_draw_data->CmdListsCount);
-
-            for (const ImDrawList* current_imgui_command_list : imgui_draw_data->CmdLists)
-            {
-                DrawCommandList& current_command_list = command_lists.emplace_back();
-
-                // Gather vertices
-                {
-                    current_command_list.vertex_count = current_imgui_command_list->VtxBuffer.Size;
-
-                    ImDrawVert* vertex_begin = current_imgui_command_list->VtxBuffer.Data;
-                    ImDrawVert* vertex_end = vertex_begin + current_imgui_command_list->VtxBuffer.Size;
-
-                    vertex_data.insert(vertex_data.end(), vertex_begin, vertex_end);
-                }
-
-                // Gather indices
-                {
-                    current_command_list.index_count = current_imgui_command_list->IdxBuffer.Size;
-
-                    ImDrawIdx* index_begin = current_imgui_command_list->IdxBuffer.Data;
-                    ImDrawIdx* index_end = index_begin + current_imgui_command_list->IdxBuffer.Size;
-
-                    index_data.insert(index_data.end(), index_begin, index_end);
-                }
-
-                // Gather commands
-                current_command_list.command_buffer.reserve(current_imgui_command_list->CmdBuffer.Size);
-
-                ImVec2 clip_off = draw_data.display_position;
-                for (const ImDrawCmd& current_imgui_command : current_imgui_command_list->CmdBuffer)
-                {
-                    DrawCommand& current_command = current_command_list.command_buffer.emplace_back();
-
-                    // Project scissor/clipping rectangles into framebuffer space
-                    current_command.clip_min = ImVec2(current_imgui_command.ClipRect.x - clip_off.x, current_imgui_command.ClipRect.y - clip_off.y);
-                    current_command.clip_max = ImVec2(current_imgui_command.ClipRect.z - clip_off.x, current_imgui_command.ClipRect.w - clip_off.y);
-
-                    // Get the texture
-                    // FIXME: improve the texture API
-                    const size_t texture_id = (size_t)current_imgui_command.GetTexID();
-                    auto texture_it = m_gui_system.m_texture_lookup.find(texture_id);
-
-                    if (texture_it != m_gui_system.m_texture_lookup.end())
-                    {
-                        current_command.texture_srv_handle = texture_it->second;
-                    }
-
-                    // Store the command offsets and element count
-                    current_command.draw_command.type = Vadon::Render::DrawCommandType::INDEXED;
-                    current_command.draw_command.vertices.offset = current_imgui_command.VtxOffset;
-                    current_command.draw_command.indices.offset = current_imgui_command.IdxOffset;
-                    current_command.draw_command.indices.count = current_imgui_command.ElemCount;
-                }
-            }
-
-            return true;
-        }
-
-        void buffer_draw_data(const DrawData& draw_data)
-        {
-            if (!draw_data.is_valid())
+            if (imgui_draw_data->DisplaySize.x <= 0.0f || imgui_draw_data->DisplaySize.y <= 0.0f)
             {
                 // Nothing to draw
                 return;
             }
 
-            Vadon::Render::BufferSystem& buffer_system = m_gui_system.m_application.get_engine_core().get_system<Vadon::Render::BufferSystem>();
-
-            // Update the buffers
-            {
-                const int32_t vertex_count = static_cast<int32_t>(draw_data.vertex_data.size());
-                const int32_t index_count = static_cast<int32_t>(draw_data.index_data.size());
-                m_gui_system.update_buffers(vertex_count, index_count);
-
-                // Buffer the data
-                const Vadon::Render::BufferWriteData vertex_buffer_write_data{ .range = {.offset = 0, .count = vertex_count }, .data = draw_data.vertex_data.data() };
-                buffer_system.buffer_data(m_gui_system.m_vertex_buffer.buffer_handle, vertex_buffer_write_data);
-
-                const Vadon::Render::BufferWriteData index_buffer_write_data{ .range = {.offset = 0, .count = index_count }, .data = draw_data.index_data.data() };
-                buffer_system.buffer_data(m_gui_system.m_index_buffer.buffer_handle, index_buffer_write_data);
-            }
+            Vadon::Core::EngineCoreInterface& engine_core = m_gui_system.get_application().get_engine_core();
+            Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
 
             // Update constant buffer
             {
                 // Setup orthographic projection matrix into our constant buffer
                 // Our visible imgui space lies from draw_data->DisplayPos (top left) to draw_data->DisplayPos+data_data->DisplaySize (bottom right). DisplayPos is (0,0) for single viewport apps.
-                float L = draw_data.display_position.x;
-                float R = draw_data.display_position.x + draw_data.display_size.x;
-                float T = draw_data.display_position.y;
-                float B = draw_data.display_position.y + draw_data.display_size.y;
+                float L = imgui_draw_data->DisplayPos.x;
+                float R = imgui_draw_data->DisplayPos.x + imgui_draw_data->DisplaySize.x;
+                float T = imgui_draw_data->DisplaySize.y;
+                float B = imgui_draw_data->DisplaySize.y + imgui_draw_data->DisplaySize.y;
 
-                VertexConstantBuffer constant_buffer_data;
+                ShaderVertexConstants constant_buffer_data;
                 constant_buffer_data.model_view_projection =
                 {
                     { 2.0f / (R - L),   0.0f,           0.0f,       0.0f },
@@ -475,102 +336,157 @@ namespace VadonApp::Private::UI::Developer::ImGUI
                     { (R + L) / (L - R),  (T + B) / (B - T),    0.5f,       1.0f },
                 };
 
-                const Vadon::Render::BufferWriteData constant_buffer_write_data{ .range = { 0, 1 }, .data = &constant_buffer_data };
-                buffer_system.buffer_data(m_gui_system.m_constant_buffer, constant_buffer_write_data);
+                m_streamed_constants_offset = rhi_device.stream_constant_data(m_streamer, &m_streamed_constants_offset, static_cast<uint32_t>(sizeof(ShaderVertexConstants)));
             }
-        }
 
-        void render_draw_data(const DrawData& draw_data)
-        {
-            // Render GUI based on draw data
-            Vadon::Core::EngineCoreInterface& engine_core = m_gui_system.m_application.get_engine_core();
-
-            Vadon::Render::GraphicsAPI& graphics_api = engine_core.get_system<Vadon::Render::GraphicsAPI>();
-            Vadon::Render::BufferSystem& buffer_system = engine_core.get_system<Vadon::Render::BufferSystem>();
-            Vadon::Render::PipelineSystem& pipeline_system = engine_core.get_system<Vadon::Render::PipelineSystem>();
-            Vadon::Render::RenderTargetSystem& rt_system = engine_core.get_system<Vadon::Render::RenderTargetSystem>();
-            Vadon::Render::ResourceSystem& resource_system = engine_core.get_system<Vadon::Render::ResourceSystem>();
-            Vadon::Render::ShaderSystem& shader_system = engine_core.get_system<Vadon::Render::ShaderSystem>();
-            Vadon::Render::TextureSystem& texture_system = engine_core.get_system<Vadon::Render::TextureSystem>();
-
-            // Apply shaders and pipeline state
-            pipeline_system.apply_blend_state(m_gui_system.m_pipeline_state.blend_update);
-            pipeline_system.apply_depth_stencil_state(m_gui_system.m_pipeline_state.depth_stencil_update);
-            pipeline_system.apply_rasterizer_state(m_gui_system.m_pipeline_state.rasterizer_state);
-
-            pipeline_system.set_primitive_topology(Vadon::Render::PrimitiveTopology::TRIANGLE_LIST);
-
-            shader_system.apply_shader(m_gui_system.m_vertex_shader);
-            shader_system.apply_shader(m_gui_system.m_pixel_shader);
-            shader_system.set_vertex_layout(m_gui_system.m_vertex_layout);
-
-            buffer_system.set_vertex_buffer(m_gui_system.m_vertex_buffer.buffer_handle, 0);
-            buffer_system.set_index_buffer(m_gui_system.m_index_buffer.buffer_handle, sizeof(ImDrawIdx) == 2 ? Vadon::Render::GraphicsAPIDataFormat::R16_UINT : Vadon::Render::GraphicsAPIDataFormat::R32_UINT);
-            buffer_system.set_constant_buffer(Vadon::Render::ShaderType::VERTEX, m_gui_system.m_constant_buffer, 0);
-
-            // Setup viewport
-            Vadon::Render::Viewport viewport;
-            viewport.dimensions.size.x = draw_data.display_size.x;
-            viewport.dimensions.size.y = draw_data.display_size.y;
-            viewport.depth_min_max.x = 0.0f;
-            viewport.depth_min_max.y = 1.0f;
-            viewport.dimensions.position.x = 0.0f;
-            viewport.dimensions.position.y = 0.0f;
-
-            rt_system.apply_viewport(viewport);
-
-            texture_system.set_sampler(Vadon::Render::ShaderType::PIXEL, m_gui_system.m_sampler, 0);
-
-            // Render command lists
-            // (Because we merged all buffers into a single one, we maintain our own offset into them)
-            int32_t global_idx_offset = 0;
-            int32_t global_vtx_offset = 0;
-            ImVec2 clip_off = draw_data.display_position;
-            for (const DrawCommandList& current_command_list : draw_data.command_lists)
+            uint32_t total_draw_command_num = 0;
+            for (int cmd_list_index = 0; cmd_list_index < imgui_draw_data->CmdListsCount; ++cmd_list_index)
             {
-                // FIXME: implement user callback for commands?
-                for (const DrawCommand& current_command : current_command_list.command_buffer)
+                total_draw_command_num += imgui_draw_data->CmdLists[cmd_list_index]->CmdBuffer.Size;
+            }
+
+            // First collect batches for all vertices and indices (need the offsets for the root constants)
+            // Place vertices first, then indices, so we can provide offsets for each draw command
+            std::vector<Vadon::Render::RHI::DataBatch> draw_data_batches;
+            draw_data_batches.resize(imgui_draw_data->CmdListsCount * 2);
+
+            uint64_t vertex_data_size = 0;
+            for (int cmd_list_index = 0; cmd_list_index < imgui_draw_data->CmdListsCount; ++cmd_list_index)
+            {
+                const ImDrawList* current_imgui_command_list = imgui_draw_data->CmdLists[cmd_list_index];
+
+                // Gather vertices
                 {
-                    if (current_command.clip_max.x <= current_command.clip_min.x || current_command.clip_max.y <= current_command.clip_min.y)
-                    {
-                        // Command not valid
-                        continue;
-                    }
+                    Vadon::Render::RHI::DataBatch& vertex_batch = draw_data_batches[cmd_list_index];
+                    vertex_batch.data = current_imgui_command_list->VtxBuffer.Data;
+                    vertex_batch.size = current_imgui_command_list->VtxBuffer.Size * sizeof(ImDrawVert);
 
-                    // Apply scissor/clipping rectangle
-                    pipeline_system.set_scissor(Vadon::Math::RectangleInt
-                        {
-                            Vadon::Math::Vector2i(current_command.clip_min.x, current_command.clip_min.y),
-                                Vadon::Math::Vector2i(current_command.clip_max.x - current_command.clip_min.x, current_command.clip_max.y - current_command.clip_min.y)
-                        }
-                    );
-
-                    // Bind texture
-                    resource_system.apply_shader_resource(Vadon::Render::ShaderType::PIXEL, current_command.texture_srv_handle, 0);
-
-                    // Draw the vertices
-                    Vadon::Render::DrawCommand draw_command = current_command.draw_command;
-                    draw_command.indices.offset += global_idx_offset;
-                    draw_command.vertices.offset += global_vtx_offset;
-
-                    graphics_api.draw(draw_command);
+                    vertex_data_size += vertex_batch.size;
                 }
 
-                // Update offsets
-                global_idx_offset += current_command_list.index_count;
-                global_vtx_offset += current_command_list.vertex_count;
+                // Gather indices
+                {
+                    Vadon::Render::RHI::DataBatch& index_batch = draw_data_batches[imgui_draw_data->CmdListsCount + cmd_list_index];
+                    index_batch.data = current_imgui_command_list->IdxBuffer.Data;
+                    index_batch.size = current_imgui_command_list->IdxBuffer.Size * sizeof(ImDrawIdx);
+                }
             }
+
+            Vadon::Render::RenderPassCommand render_pass_command = {};
+            render_pass_command.targets = std::span<const Vadon::Render::RHI::TextureHandle>(&context.target, 1);
+
+            Vadon::Render::RHI::StreamBufferDataDescription stream_buffer_desc = {};
+            stream_buffer_desc.batches = draw_data_batches;
+            stream_buffer_desc.alignment = std::max(static_cast<uint32_t>(alignof(ImDrawVert)), static_cast<uint32_t>(alignof(ImDrawIdx)));
+
+            m_streamed_draw_data = rhi_device.stream_buffer_data(m_streamer, stream_buffer_desc);
+
+            command_buffer.begin_render_pass(render_pass_command);
+
+            command_buffer.set_viewports(std::span<const Vadon::Render::Viewport>(&context.viewport, 1));
+
+            // Set the vertex shader constants buffer
+            {
+                Vadon::Render::RHI::SetRootBufferDescription vs_constants_desc = {};
+                vs_constants_desc.buffer = rhi_device.get_streamer_constant_buffer(m_streamer);
+                vs_constants_desc.root_index = 0;
+                vs_constants_desc.usage = Vadon::Render::RHI::BufferUsage::CONSTANT;
+                vs_constants_desc.offset = m_streamed_constants_offset;
+
+                command_buffer.set_root_buffer(vs_constants_desc);
+            }
+
+            // Vertex data needs the global offset in streamer buffer
+            // For index buffer, we can offset when we set the buffer
+            uint32_t vertex_offset = static_cast<uint32_t>(m_streamed_draw_data.offset);
+            uint32_t index_offset = 0;
+
+            ImVec2 clip_off = imgui_draw_data->DisplayPos;
+
+            Vadon::Render::DrawCommand draw_command = {};
+            draw_command.shader = m_shader;
+            draw_command.base_instance = 0;
+            draw_command.instance_count = 1;
+            draw_command.base_vertex = 0; // NOTE: we'll use vertex pulling instead of a vbuffer!
+            draw_command.index_buffer = { 
+                .type = Vadon::Render::RHI::IndexType::UINT16,
+                .buffer = m_streamed_draw_data.buffer,
+                .offset = m_streamed_draw_data.offset + vertex_data_size 
+            };
+
+            ImGuiRootConstants root_constants = {};
+            root_constants.sampler_index = rhi_device.get_sampler_heap_index(m_sampler);
+            root_constants.vertex_buffer = rhi_device.get_buffer_heap_index(m_streamed_draw_data.buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
+
+            for (int cmd_list_index = 0; cmd_list_index < imgui_draw_data->CmdListsCount; ++cmd_list_index)
+            {
+                const ImDrawList* current_imgui_command_list = imgui_draw_data->CmdLists[cmd_list_index];
+
+                for (int32_t command_index = 0; command_index < current_imgui_command_list->CmdBuffer.Size; ++command_index)
+                {
+                    const ImDrawCmd& current_imgui_command = current_imgui_command_list->CmdBuffer.Data[command_index];
+
+                    ImVec2 clip_min(current_imgui_command.ClipRect.x - clip_off.x, current_imgui_command.ClipRect.y - clip_off.y);
+                    ImVec2 clip_max(current_imgui_command.ClipRect.z - clip_off.x, current_imgui_command.ClipRect.w - clip_off.y);
+
+                    Vadon::Render::ScissorRectangle scissor_rect = {
+                        Vadon::Math::Vector2i(clip_min.x, clip_min.y),
+                        Vadon::Math::Vector2i(clip_max.x - clip_min.x, clip_max.y - clip_min.y)
+                    };
+
+                    command_buffer.set_scissors(std::span<Vadon::Render::ScissorRectangle>(&scissor_rect, 1));
+
+                    if (current_imgui_command.UserCallback != nullptr)
+                    {
+                        // TODO: user callbacks?
+                    }
+                    else
+                    {
+                        // If all else fails, fall back on fonts texture and hope for the best...
+                        // FIXME: proper fallback texture?
+                        Vadon::Render::RHI::TextureHandle draw_texture = m_fonts_texture;
+                        {
+                            auto texture_it = m_texture_lookup.find(*static_cast<size_t*>(current_imgui_command.GetTexID()));
+                            if (texture_it != m_texture_lookup.end())
+                            {
+                                draw_texture = texture_it->second;
+                            }
+                        }
+
+                        root_constants.texture_index = rhi_device.get_texture_heap_index(draw_texture, Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
+                        root_constants.vertex_offset = vertex_offset + current_imgui_command.VtxOffset;
+
+                        draw_command.index_count = current_imgui_command.ElemCount;
+                        draw_command.base_index = index_offset + current_imgui_command.IdxOffset;
+                        draw_command.root_constants = command_buffer.allocate_data(&root_constants, sizeof(ImGuiRootConstants));
+
+                        command_buffer.draw_command(draw_command);
+                    }
+                }
+
+                vertex_offset += current_imgui_command_list->VtxBuffer.Size;
+                index_offset += current_imgui_command_list->IdxBuffer.Size;
+            }
+
+            command_buffer.end_render_pass();
+
+            // FIXME: this is not ideal!
+            // Instead, GUI should have its own "RenderContext" which contains a streamer
+            // Once the client is done with a frame, it can handle ending the streamer frame
+            command_buffer.end_streamer_frame(m_streamer);
+        }
+
+        size_t register_texture(Vadon::Render::RHI::TextureHandle texture_handle)
+        {
+            const size_t texture_id = m_texture_counter++;
+            m_texture_lookup[texture_id] = texture_handle;
+
+            return texture_id;
         }
     };
 
-    bool GUISystem::Buffer::is_valid(int32_t new_capacity) const
-    {
-        return (buffer_handle.is_valid() && (new_capacity <= capacity));
-    }
-
     GUISystem::GUISystem(VadonApp::Core::Application& application)
         : VadonApp::Private::UI::Developer::GUISystem(application)
-        , m_texture_counter(0)
         , m_internal(std::make_unique<Internal>(*this))
     {
     }
@@ -679,18 +595,77 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 
     void GUISystem::set_platform_window(VadonApp::Platform::WindowHandle window_handle)
     {
+        // TODO: make use of the platform window?
+        // ImGui doesn't actually use it, and for now we always assume just one window
         m_platform_data.window_handle = window_handle;
-
-#ifdef _WIN32
-        // Set platform dependent data in viewport
-        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
-        ImGui::GetMainViewport()->PlatformHandleRaw = (void*)platform_interface.get_platform_window_handle(window_handle);
-#endif
     }
 
-    void GUISystem::start_frame()
+    void GUISystem::set_platform_parameters(const GUIPlatformParameters& platform_params)
     {
-        update_platform();
+        m_platform_data.performance_frequency = platform_params.performance_frequency;
+        m_platform_data.mouse_global_state = platform_params.mouse_global_state;
+    }
+
+    void GUISystem::set_clipboard_text(std::string_view text)
+    {
+        m_platform_data.clipboard_text = text;
+    }
+
+    GUIPlatformState GUISystem::gather_platform_interface_state()
+    {
+        GUIPlatformState platform_state = {};
+
+        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
+
+        platform_state.window.focused = platform_interface.is_window_focused(m_platform_data.window_handle);
+        if (platform_state.window.focused)
+        {
+            platform_state.mouse.position = platform_interface.get_global_mouse_state().position;
+        }
+
+        const VadonApp::Platform::WindowFlags platform_window_flags = platform_interface.get_window_flags(m_platform_data.window_handle);
+
+        if (Vadon::Utilities::enum_has_any_flag(platform_window_flags, VadonApp::Platform::WindowFlags::MINIMIZED) == false)
+        {
+            platform_state.window.minimized = false;
+
+            platform_state.window.position = platform_interface.get_window_position(m_platform_data.window_handle);
+            platform_state.window.size = platform_interface.get_window_size(m_platform_data.window_handle);
+            platform_state.window.drawable_size = platform_interface.get_window_drawable_size(m_platform_data.window_handle);
+        }
+        else
+        {
+            platform_state.window.minimized = true;
+        }
+
+        platform_state.performance_counter = platform_interface.get_performance_counter();
+
+        return platform_state;
+    }
+
+    void GUISystem::apply_platform_interface_feedback(const GUIPlatformFeedback& feedback)
+    {
+        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
+
+        if (feedback.show_cursor == true)
+        {
+            platform_interface.show_cursor(true);
+            platform_interface.set_cursor(feedback.requested_cursor);
+        }
+        else
+        {
+            platform_interface.show_cursor(false);
+        }
+
+        if (feedback.warp_mouse == true)
+        {
+            platform_interface.warp_mouse(m_platform_data.window_handle, feedback.mouse_warp_pos);
+        }
+    }
+
+    void GUISystem::start_frame(const GUIPlatformState& platform_state)
+    {
+        update_platform_state(platform_state);
 
         // Start the new ImGui frame
         // FIXME: some way to make sure user correctly used begin & end before this?
@@ -703,17 +678,9 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         ImGui::Render();
     }
 
-    void GUISystem::render()
+    void GUISystem::render(Vadon::Render::CommandBuffer& command_buffer, const GUIRenderContext& context)
     {
-        // Write, buffer, and then render the draw data directly
-        if (!m_internal->write_draw_data(m_internal->m_draw_data))
-        {
-            // Nothing to draw
-            return;
-        }
-
-        m_internal->buffer_draw_data(m_internal->m_draw_data);
-        m_internal->render_draw_data(m_internal->m_draw_data);
+        m_internal->render(command_buffer, context);
     }
 
     void GUISystem::show_demo_window(bool* open)
@@ -1252,8 +1219,6 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         ImGuiIO& io = ImGui::GetIO();
         IM_ASSERT(io.BackendPlatformUserData == nullptr);
 
-        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
-
         // Setup backend capabilities flags
         io.BackendPlatformUserData = nullptr;
         io.BackendPlatformName = "imgui_impl_platform_engineapp";
@@ -1278,25 +1243,15 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE, "0");
 #endif
 
-        m_platform_data.performance_frequency = platform_interface.get_performance_frequency();
-
-        const VadonApp::Platform::FeatureFlags platform_feature_flags = platform_interface.get_feature_flags();
-        m_platform_data.mouse_global_state = Vadon::Utilities::to_bool(platform_feature_flags & VadonApp::Platform::FeatureFlags::MOUSE_GLOBAL_STATE);
-
         return true;
     }
 
     bool GUISystem::init_renderer()
     {
-        // FIXME: this requires CanvasSystem to be explicitly aware of the renderer config
-        // Could instead make it agnostic and accept null handles from the Null backend?
-        // That approach would risk delaying an error until after initialization!
         Vadon::Core::EngineCoreInterface& engine_core = m_application.get_engine_core();
-        const bool is_renderer_disabled = Vadon::Utilities::to_bool(engine_core.get_config().render_config.flags & Vadon::Core::RenderConfigurationFlags::DISABLE_RENDERING);
-        if (is_renderer_disabled == true)
-        {
-            return true;
-        }
+
+        Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+        const Vadon::Render::RHI::DeviceDescription device_desc = rhi_device.get_description();
 
         ImGuiIO& io = ImGui::GetIO();
         IM_ASSERT(io.BackendRendererUserData == nullptr);
@@ -1306,107 +1261,68 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         io.BackendRendererName = "imgui_impl_renderer_vadon";
         io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // We can honor the ImDrawCmd::VtxOffset field, allowing for large meshes.
 
+        // Create shaders
         {
-            // Create shaders
-            Vadon::Render::GraphicsAPI& graphics_api = engine_core.get_system<Vadon::Render::GraphicsAPI>();
-            Vadon::Render::ShaderSystem& shader_system = engine_core.get_system<Vadon::Render::ShaderSystem>();
-
-            // Initialize shader and vertex layout
+            Vadon::Render::RHI::ShaderStageDescription shader_stages[2] = {};
+            // FIXME: this is a bit hacky, ideally we shouldn't need to check!
+            // Instead, have a "null entry"?
+            if (device_desc.graphics_api != Vadon::Render::RHI::GraphicsAPI::NULL_API)
             {
-                Vadon::Render::ShaderInfo vertex_shader_info;
-                vertex_shader_info.name = "ImGuiVShader";
-                vertex_shader_info.type = Vadon::Render::ShaderType::VERTEX;
-
-                const Vadon::Render::EmbeddedShaderData vs_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderVS);
-
-                const size_t shader_index = vs_data.get_shader_index(graphics_api.get_name());
-                VADON_ASSERT(shader_index != size_t(-1), "Shader not compiled!");
-                const size_t shader_data_offset = vs_data.get_shader_data_offset(shader_index);
-
-                m_vertex_shader = shader_system.create_shader(vertex_shader_info, vs_data.shader_data + shader_data_offset, vs_data.shader_data_sizes[shader_index]);
-                VADON_ASSERT(m_vertex_shader.is_valid(), "Failed to create vertex shader!");
-                if (m_vertex_shader.is_valid() == false)
                 {
-                    return false;
-                }
+                    const Vadon::Render::EmbeddedShaderData vs_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderVS);
+                    const size_t vs_index = vs_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
+                    VADON_ASSERT(vs_index != size_t(-1), "Shader not compiled!");
 
-                // Create vertex layout
-                Vadon::Render::VertexLayoutInfo vertex_layout_info;
-
-                {
-                    Vadon::Render::VertexLayoutElement& position_element = vertex_layout_info.emplace_back();
-                    position_element.format = Vadon::Render::GraphicsAPIDataFormat::R32G32_FLOAT;
-                    position_element.type = Vadon::Render::VertexElementType::PER_VERTEX;
-                    position_element.name = "POSITION";
+                    shader_stages[0].stage = Vadon::Render::RHI::PipelineStageFlags::VERTEX_SHADER;
+                    shader_stages[0].bytecode = std::span<const char>(vs_data.shader_data + vs_data.get_shader_data_offset(vs_index), vs_data.shader_data_sizes[vs_index]);
                 }
 
                 {
-                    Vadon::Render::VertexLayoutElement& texcoord_element = vertex_layout_info.emplace_back();
-                    texcoord_element.format = Vadon::Render::GraphicsAPIDataFormat::R32G32_FLOAT;
-                    texcoord_element.type = Vadon::Render::VertexElementType::PER_VERTEX;
-                    texcoord_element.name = "TEXCOORD";
-                }
+                    const Vadon::Render::EmbeddedShaderData ps_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderPS);
+                    const size_t ps_index = ps_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
+                    VADON_ASSERT(ps_index != size_t(-1), "Shader not compiled!");
 
-                {
-                    Vadon::Render::VertexLayoutElement& color_element = vertex_layout_info.emplace_back();
-                    color_element.format = Vadon::Render::GraphicsAPIDataFormat::R8G8B8A8_UNORM;
-                    color_element.type = Vadon::Render::VertexElementType::PER_VERTEX;
-                    color_element.name = "COLOR";
-                }
-
-                m_vertex_layout = shader_system.create_vertex_layout(vertex_layout_info, vs_data.shader_data + shader_data_offset, vs_data.shader_data_sizes[shader_index]);
-                VADON_ASSERT(m_vertex_layout.is_valid(), "Failed to create vertex layout!");
-                if (m_vertex_layout.is_valid() == false)
-                {
-                    return false;
+                    shader_stages[1].stage = Vadon::Render::RHI::PipelineStageFlags::PIXEL_SHADER;
+                    shader_stages[1].bytecode = std::span<const char>(ps_data.shader_data + ps_data.get_shader_data_offset(ps_index), ps_data.shader_data_sizes[ps_index]);
                 }
             }
 
-            {
-                Vadon::Render::ShaderInfo pixel_shader_info;
-                pixel_shader_info.name = "ImGuiPShader";
-                pixel_shader_info.type = Vadon::Render::ShaderType::PIXEL;
-
-                const Vadon::Render::EmbeddedShaderData ps_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderPS);
-
-                const size_t shader_index = ps_data.get_shader_index(graphics_api.get_name());
-                VADON_ASSERT(shader_index != size_t(-1), "Shader not compiled!");
-                const size_t shader_data_offset = ps_data.get_shader_data_offset(shader_index);
-
-                m_pixel_shader = shader_system.create_shader(pixel_shader_info, ps_data.shader_data + shader_data_offset, ps_data.shader_data_sizes[shader_index]);
-                VADON_ASSERT(m_pixel_shader.is_valid(), "Failed to create pixel shader!");
-                if (m_pixel_shader.is_valid() == false)
+            // FIXME: get RT info from config?
+            Vadon::Render::RHI::ShaderRenderTargetInfo shader_rts[] = {
                 {
-                    return false;
+                    .format = Vadon::Render::RHI::Format::RGBA8_UNORM,
+                    .color_blend = { Vadon::Render::RHI::BlendFactor::SRC_ALPHA, Vadon::Render::RHI::BlendFactor::ONE_MINUS_SRC_ALPHA, Vadon::Render::RHI::BlendOperation::ADD },
+                    .write_mask = Vadon::Render::RHI::BlendColorWriteMask::COLOR_RGBA,
+                    .blend_enabled = true
                 }
-            }
+            };
 
-            update_buffers(INIT_VERTEX_BUFFER_CAPACITY, INIT_INDEX_BUFFER_CAPACITY);
+            Vadon::Render::RHI::GraphicsShaderDescription shader_desc = {};
+            shader_desc.stages = shader_stages;
+            shader_desc.output_merger.render_targets = shader_rts;
 
-            // Create constant buffer
+            m_internal->m_shader = rhi_device.create_graphics_shader(shader_desc);
+            if (m_internal->m_shader.is_valid() == false)
             {
-                Vadon::Render::BufferInfo constant_buffer_info;
-                constant_buffer_info.type = Vadon::Render::BufferType::CONSTANT;
-                constant_buffer_info.usage = Vadon::Render::ResourceUsage::DYNAMIC;
-                constant_buffer_info.element_size = sizeof(VertexConstantBuffer);
-                constant_buffer_info.capacity = 1;
-
-                VertexConstantBuffer constant_buffer_init_data;
-
-                Vadon::Render::BufferSystem& buffer_system = engine_core.get_system<Vadon::Render::BufferSystem>();
-                m_constant_buffer = buffer_system.create_buffer(constant_buffer_info, &constant_buffer_init_data);
-                VADON_ASSERT(m_constant_buffer.is_valid(), "Failed to create constant buffer!");
-                if (m_constant_buffer.is_valid() == false)
-                {
-                    return false;
-                }
+                log_error("Developer GUI: failed to create shader!\n");
+                return false;
             }
+        }
+
+        // Create streamer
+        {
+            // Have enough room for both constant buffer and draw vertices
+            Vadon::Render::RHI::StreamerDescription streamer_desc = {};
+            streamer_desc.constant_buffer_size = static_cast<uint32_t>(4 * Vadon::Utilities::align_up(sizeof(ShaderVertexConstants), 256)); // FIXME: get alignment requirement from device!
+            streamer_desc.dynamic_buffer_description.usage = Vadon::Render::RHI::BufferUsage::INDEX | Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE | Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS;
+            streamer_desc.queued_frames = 3;
+            streamer_desc.capacity = Internal::c_init_streamer_capacity * (sizeof(ImDrawVert) + sizeof(ImDrawIdx));
+
+            m_internal->m_streamer = rhi_device.create_streamer(streamer_desc);
         }
 
         // Create fonts texture
         {
-            Vadon::Render::TextureSystem& texture_system = engine_core.get_system<Vadon::Render::TextureSystem>();
-
             // Build texture atlas
             unsigned char* pixels;
             int width, height;
@@ -1414,144 +1330,84 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 
             // Upload texture to graphics system
             {
-                Vadon::Render::TextureInfo texture_info;
-                texture_info.dimensions.x = width;
-                texture_info.dimensions.y = height;
-                texture_info.mip_levels = 1;
-                texture_info.array_size = 1;
-                texture_info.format = Vadon::Render::GraphicsAPIDataFormat::R8G8B8A8_UNORM;
-                texture_info.sample_info.count = 1;
-                texture_info.usage = Vadon::Render::ResourceUsage::DEFAULT;
-                texture_info.flags = Vadon::Render::TextureFlags::SHADER_RESOURCE;
+                Vadon::Render::RHI::TextureDescription texture_desc = {};
+                texture_desc.type = Vadon::Render::RHI::TextureType::TEXTURE_2D;
+                texture_desc.format = Vadon::Render::RHI::Format::RGBA8_UNORM;
+                texture_desc.usage = Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE;
 
-                // Create texture view
-                Vadon::Render::TextureSRVInfo texture_srv_info;
-                texture_srv_info.format = Vadon::Render::GraphicsAPIDataFormat::R8G8B8A8_UNORM;
-                texture_srv_info.type = Vadon::Render::TextureSRVType::TEXTURE_2D;
-                texture_srv_info.mip_levels = texture_info.mip_levels;
-                texture_srv_info.most_detailed_mip = 0;
+                texture_desc.width = static_cast<uint16_t>(width);
+                texture_desc.height = static_cast<uint16_t>(height);
+                texture_desc.depth = 1;
+                texture_desc.mip_count = 1;
+                texture_desc.layer_count = 1;
+                texture_desc.sample_count = 1;
 
-                m_fonts_texture = texture_system.create_texture(texture_info, pixels);
+                m_internal->m_fonts_texture = rhi_device.create_texture(texture_desc);
+
+                Vadon::Render::RHI::TextureSubresourceUploadDescription texture_subresource_uploads[1] = {};
+                Vadon::Render::RHI::TextureSubresourceUploadDescription& fonts_texture_subresource = texture_subresource_uploads[0];
+
+                // FIXME: get the per-pixel size from format!
+                fonts_texture_subresource.data = pixels;
+                fonts_texture_subresource.slice_count = 1;
+                fonts_texture_subresource.row_pitch = sizeof(uint32_t) * width;
+                fonts_texture_subresource.slice_pitch = sizeof(uint32_t) * width * height;
+
+                Vadon::Render::RHI::TextureUploadDescription texture_uploads[1] = {};
+                Vadon::Render::RHI::TextureUploadDescription& fonts_texture_upload = texture_uploads[0];
+                fonts_texture_upload.subresources = texture_subresource_uploads;
+                fonts_texture_upload.texture = m_internal->m_fonts_texture;
+                fonts_texture_upload.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
+
+                rhi_device.upload_resource_data(rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0), std::span<Vadon::Render::RHI::BufferUploadDescription>(), texture_uploads);
 
                 // Store texture in the lookup
-                Vadon::Render::SRVHandle fonts_texture_resource = texture_system.create_shader_resource_view(m_fonts_texture, texture_srv_info);
+                const size_t fonts_texture_id = m_internal->register_texture(m_internal->m_fonts_texture);
 
-                const size_t fonts_texture_id = m_texture_counter++;
-                m_texture_lookup[fonts_texture_id] = fonts_texture_resource;
-
-                // Store our identifier
+                // Give ImGui the texture ID for fonts
                 io.Fonts->SetTexID((ImTextureID)fonts_texture_id);
             }
 
-            // Create texture sampler
+            // Prepare sampler
             // (Bilinear sampling is required by default. Set 'io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines' or 'style.AntiAliasedLinesUseTex = false' to allow point/nearest sampling)
             {
-                Vadon::Render::TextureSamplerInfo sampler_info;
-                sampler_info.filter = Vadon::Render::TextureFilter::MIN_MAG_MIP_LINEAR;
-                sampler_info.address_u = Vadon::Render::TextureAddressMode::WRAP;
-                sampler_info.address_v = Vadon::Render::TextureAddressMode::WRAP;
-                sampler_info.address_w = Vadon::Render::TextureAddressMode::WRAP;
-                sampler_info.mip_lod_bias = 0.0f;
-                sampler_info.comparison_func = Vadon::Render::GraphicsAPIComparisonFunction::ALWAYS;
-                sampler_info.min_lod = 0.0f;
-                sampler_info.max_lod = 0.0f;
+                Vadon::Render::RHI::SamplerDescription sampler_description = {};
+                sampler_description.filters.min = Vadon::Render::RHI::SamplerFilter::LINEAR;
+                sampler_description.filters.mag = Vadon::Render::RHI::SamplerFilter::LINEAR;
+                sampler_description.filters.mip = Vadon::Render::RHI::SamplerFilter::LINEAR;
 
-                m_sampler = texture_system.create_sampler(sampler_info);
+                m_internal->m_sampler = rhi_device.create_sampler(sampler_description);
             }
-        }
-
-        Vadon::Render::PipelineSystem& pipeline_system = engine_core.get_system<Vadon::Render::PipelineSystem>();
-
-        // Create the blending setup
-        {
-            Vadon::Render::BlendInfo blend_info;
-
-            blend_info.alpha_to_coverage_enable = false;
-            Vadon::Render::RenderTargetBlendInfo& rt_blend_info = blend_info.render_target[0];
-
-            rt_blend_info.blend_enable = true;
-            rt_blend_info.source_blend = Vadon::Render::BlendType::SRC_ALPHA;
-            rt_blend_info.dest_blend = Vadon::Render::BlendType::INV_SRC_ALPHA;
-            rt_blend_info.blend_operation = Vadon::Render::BlendOperation::ADD;
-            rt_blend_info.source_blend_alpha = Vadon::Render::BlendType::ONE;
-            rt_blend_info.dest_blend_alpha = Vadon::Render::BlendType::INV_SRC_ALPHA;
-            rt_blend_info.blend_operation_alpha = Vadon::Render::BlendOperation::ADD;
-            rt_blend_info.write_mask = Vadon::Render::ColorWriteEnable::ALL;
-
-            m_pipeline_state.blend_update.blend_state = pipeline_system.get_blend_state(blend_info);
-
-            m_pipeline_state.blend_update.blend_factor.fill(0.0f);
-            m_pipeline_state.blend_update.sample_mask = 0xffffffff;
-        }
-
-        // Create the rasterizer state
-        {
-            Vadon::Render::RasterizerInfo rasterizer_info;
-
-            rasterizer_info.fill_mode = Vadon::Render::RasterizerFillMode::SOLID;
-            rasterizer_info.cull_mode = Vadon::Render::RasterizerCullMode::NONE;
-            rasterizer_info.scissor_enable = true;
-            rasterizer_info.depth_clip_enable = true;
-
-            m_pipeline_state.rasterizer_state = pipeline_system.get_rasterizer_state(rasterizer_info);
-        }
-
-        // Create depth-stencil State
-        {
-            Vadon::Render::DepthStencilInfo depth_stencil_info;
-
-            Vadon::Render::DepthInfo& depth_info = depth_stencil_info.depth;
-
-            depth_info.enable = false;
-            depth_info.write_mask = Vadon::Render::DepthWriteMask::ALL;
-            depth_info.comparison_func = Vadon::Render::GraphicsAPIComparisonFunction::ALWAYS;
-
-            Vadon::Render::StencilInfo& stencil_info = depth_stencil_info.stencil;
-
-            stencil_info.enable = false;
-            stencil_info.front_face.fail = stencil_info.front_face.depth_fail = stencil_info.front_face.pass = Vadon::Render::StencilOperation::KEEP;
-            stencil_info.front_face.comparison_func = Vadon::Render::GraphicsAPIComparisonFunction::ALWAYS;
-            stencil_info.back_face = stencil_info.front_face;
-
-            m_pipeline_state.depth_stencil_update.depth_stencil = pipeline_system.get_depth_stencil_state(depth_stencil_info);
-            m_pipeline_state.depth_stencil_update.stencil_ref = 0;
         }
 
         return true;
     }
 
-    void GUISystem::update_platform()
+    void GUISystem::update_platform_state(const GUIPlatformState& platform_state)
     {
-        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
-        process_platform_events(platform_interface.poll_events());
-
         ImGuiIO& io = ImGui::GetIO();
-        const VadonApp::Platform::WindowFlags platform_window_flags = platform_interface.get_window_flags(m_platform_data.window_handle);
 
         // Setup display size (every frame to accommodate for window resizing)
-        int width, height;
-        if (Vadon::Utilities::to_bool(platform_window_flags & VadonApp::Platform::WindowFlags::MINIMIZED))
+        int32_t width, height;
+        if (platform_state.window.minimized)
         {
             width = height = 0;
         }
         else
         {
-            const Vadon::Math::Vector2i window_size = platform_interface.get_window_size(m_platform_data.window_handle);
-            width = window_size.x;
-            height = window_size.y;
+            width = platform_state.window.size.x;
+            height = platform_state.window.size.y;
         }
 
         io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
         if ((width > 0) && (height > 0))
         {
-            const Vadon::Math::Vector2i drawable_size = platform_interface.get_window_drawable_size(m_platform_data.window_handle);
-            io.DisplayFramebufferScale = ImVec2(static_cast<float>(drawable_size.x) / width, static_cast<float>(drawable_size.y) / height);
+            io.DisplayFramebufferScale = ImVec2(static_cast<float>(platform_state.window.drawable_size.x) / width, static_cast<float>(platform_state.window.drawable_size.y) / height);
         }
 
         // Setup time step (we don't use SDL_GetTicks() because it is using millisecond resolution)
-        uint64_t current_time = platform_interface.get_performance_counter();
-        io.DeltaTime = m_platform_data.current_time > 0 ? (float)((double)(current_time - m_platform_data.current_time) / m_platform_data.performance_frequency) : (float)(1.0f / 60.0f);
-        m_platform_data.current_time = current_time;
+        io.DeltaTime = m_platform_data.current_time > 0 ? (float)((double)(platform_state.performance_counter - m_platform_data.current_time) / m_platform_data.performance_frequency) : (float)(1.0f / 60.0f);
+        m_platform_data.current_time = platform_state.performance_counter;
 
         if (m_platform_data.pending_mouse_leave_frame && (m_platform_data.pending_mouse_leave_frame >= ImGui::GetFrameCount()) && (m_platform_data.mouse_buttons_down == 0))
         {
@@ -1559,20 +1415,14 @@ namespace VadonApp::Private::UI::Developer::ImGUI
             m_platform_data.pending_mouse_leave_frame = 0;
         }
 
-        update_mouse_data();
-        update_mouse_cursor();
+        update_mouse_data(platform_state);
+        update_mouse_cursor(platform_state);
 
         // Update game controllers (if enabled and available)
-        update_gamepads();
+        update_gamepads(platform_state);
     }
 
-    void process_text_input_event(const VadonApp::Platform::TextInputEvent& text_event)
-    {
-        ImGuiIO& io = ImGui::GetIO();
-        io.AddInputCharactersUTF8(text_event.text);
-    }
-
-    void GUISystem::process_platform_events(const VadonApp::Platform::PlatformEventList& platform_events)
+    void GUISystem::process_platform_events(const GUIPlatformState& platform_state)
     {
         auto platform_event_visitor = Vadon::Utilities::VisitorOverloadList{
             [this](const VadonApp::Platform::WindowEvent& window_event)
@@ -1632,46 +1482,44 @@ namespace VadonApp::Private::UI::Developer::ImGUI
             },
             [](const VadonApp::Platform::TextInputEvent& text_event)
             {
-                process_text_input_event(text_event);
+                imgui_process_text_input_event(text_event);
             },
             [](auto) { /* Default, do nothing */}
         };
 
-        for (const VadonApp::Platform::PlatformEvent& current_event : platform_events)
+        for (const VadonApp::Platform::PlatformEvent& current_event : platform_state.events)
         {
             std::visit(platform_event_visitor, current_event);
         }
     }
 
-    void GUISystem::update_mouse_data()
+    void GUISystem::update_mouse_data(const GUIPlatformState& platform_state)
     {
-        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
-        platform_interface.capture_mouse((m_platform_data.mouse_buttons_down != 0) ? true : false);
-
         // We forward mouse input when focused
-        if (platform_interface.is_window_focused(m_platform_data.window_handle))
+        if (platform_state.window.focused)
         {
             ImGuiIO& io = ImGui::GetIO();
             // (Optional) Set OS mouse position from Dear ImGui if requested (rarely used, only when ImGuiConfigFlags_NavEnableSetMousePos is enabled by user)
             if (io.WantSetMousePos)
             {
-                platform_interface.warp_mouse(m_platform_data.window_handle, Vadon::Math::Vector2i(static_cast<int>(io.MousePos.x), static_cast<int>(io.MousePos.y)));
+                m_platform_feedback.warp_mouse = true;
+                m_platform_feedback.mouse_warp_pos = Vadon::Math::Vector2i(static_cast<int>(io.MousePos.x), static_cast<int>(io.MousePos.y));
+            }
+            else
+            {
+                m_platform_feedback.warp_mouse = false;
             }
 
             // (Optional) Fallback to provide mouse position when focused
             if (m_platform_data.mouse_global_state && (m_platform_data.mouse_buttons_down == 0))
             {
-                const Vadon::Math::Vector2i mouse_position = platform_interface.get_global_mouse_state().position;
-                const Vadon::Math::Vector2i window_position = platform_interface.get_window_position(m_platform_data.window_handle);
-
-                const Vadon::Math::Vector2i mouse_window_position = mouse_position - window_position;
-
+                const Vadon::Math::Vector2i mouse_window_position = platform_state.mouse.position - platform_state.window.position;
                 io.AddMousePosEvent(static_cast<float>(mouse_window_position.x), static_cast<float>(mouse_window_position.y));
             }
         }
     }
 
-    void GUISystem::update_mouse_cursor()
+    void GUISystem::update_mouse_cursor(const GUIPlatformState& /*platform_state*/)
     {
         ImGuiIO& io = ImGui::GetIO();
         if (io.ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange)
@@ -1680,21 +1528,20 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         }
 
         ImGuiMouseCursor imgui_cursor = ImGui::GetMouseCursor();
-        VadonApp::Platform::PlatformInterface& platform_interface = m_application.get_system<VadonApp::Platform::PlatformInterface>();
         if (io.MouseDrawCursor || imgui_cursor == ImGuiMouseCursor_None)
         {
             // Hide OS mouse cursor if imgui is drawing it or if it wants no cursor
-            platform_interface.show_cursor(false);
+            m_platform_feedback.show_cursor = false;
         }
         else
         {
             // Show OS mouse cursor
-            platform_interface.set_cursor(get_platform_cursor(Vadon::Utilities::to_enum<ImGuiMouseCursor_>(imgui_cursor)));
-            platform_interface.show_cursor(true);
+            m_platform_feedback.requested_cursor = get_platform_cursor(Vadon::Utilities::to_enum<ImGuiMouseCursor_>(imgui_cursor));
+            m_platform_feedback.show_cursor = true;
         }
     }
 
-    void GUISystem::update_gamepads()
+    void GUISystem::update_gamepads(const GUIPlatformState& /*platform_state*/)
     {
         // TODO!!!
 #if 0
@@ -1743,71 +1590,17 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 #endif
     }
 
-    void GUISystem::update_buffers(int32_t vertex_count, int32_t index_count)
-    {
-        if (m_vertex_buffer.is_valid(vertex_count) && m_index_buffer.is_valid(index_count))
-        {
-            return;
-        }
-
-        Vadon::Core::EngineCoreInterface& engine_core = m_application.get_engine_core();
-        Vadon::Render::BufferSystem& buffer_system = engine_core.get_system<Vadon::Render::BufferSystem>();
-
-        // Prepare vertex buffer
-        if (m_vertex_buffer.capacity < vertex_count)
-        {
-            if (m_vertex_buffer.buffer_handle.is_valid())
-            {
-                // Clean up the previous buffer
-                buffer_system.remove_buffer(m_vertex_buffer.buffer_handle);
-            }
-
-            m_vertex_buffer.capacity = vertex_count + 5000;
-
-            // Prepare vertex buffer
-            Vadon::Render::BufferInfo vertex_buffer_info;
-            vertex_buffer_info.type = Vadon::Render::BufferType::VERTEX;
-            vertex_buffer_info.usage = Vadon::Render::ResourceUsage::DYNAMIC;
-            vertex_buffer_info.element_size = sizeof(ImDrawVert);
-            vertex_buffer_info.capacity = m_vertex_buffer.capacity;
-
-            m_vertex_buffer.buffer_handle = buffer_system.create_buffer(vertex_buffer_info);
-        }
-
-        // Prepare index buffer
-        if (m_index_buffer.capacity < index_count)
-        {
-            if (m_index_buffer.buffer_handle.is_valid())
-            {
-                // Clean up the previous buffer
-                buffer_system.remove_buffer(m_index_buffer.buffer_handle);
-            }
-
-            m_index_buffer.capacity = index_count + 5000;
-
-            // Prepare vertex buffer
-            Vadon::Render::BufferInfo index_buffer_info;
-            index_buffer_info.type = Vadon::Render::BufferType::INDEX;
-            index_buffer_info.usage = Vadon::Render::ResourceUsage::DYNAMIC;
-            index_buffer_info.element_size = sizeof(ImDrawIdx);
-            index_buffer_info.capacity = m_index_buffer.capacity;
-
-            m_index_buffer.buffer_handle = buffer_system.create_buffer(index_buffer_info);
-        }
-    }
-
     const char* GUISystem::get_clipboard_text(void* user_data)
     {
         GUISystem* this_gui = static_cast<GUISystem*>(user_data);
-        VadonApp::Platform::PlatformInterface& platform_interface = this_gui->m_application.get_system<VadonApp::Platform::PlatformInterface>();
-        return platform_interface.get_clipboard_text();
+        return this_gui->m_platform_data.clipboard_text.c_str();
     }
 
     void GUISystem::set_clipboard_text(void* user_data, const char* text)
     {
+        // FIXME: also find some way (e.g event system?) to propagate to client code
         GUISystem* this_gui = static_cast<GUISystem*>(user_data);
-        VadonApp::Platform::PlatformInterface& platform_interface = this_gui->m_application.get_system<VadonApp::Platform::PlatformInterface>();
-        platform_interface.set_clipboard_text(text);
+        this_gui->m_platform_data.clipboard_text = text;
     }
 }
 #endif

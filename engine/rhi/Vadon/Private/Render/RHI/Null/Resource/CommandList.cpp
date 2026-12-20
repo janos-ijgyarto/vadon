@@ -44,6 +44,12 @@ namespace Vadon::Private::Render::RHI::Null
 		// Validate state, etc.
 	}
 
+	void CommandList::set_root_buffer(const SetRootBufferDescription& /*description*/)
+	{
+		// TODO: anything?
+		// Validate state, etc.
+	}
+
 	void CommandList::set_index_buffer(BufferHandle /*buffer_handle*/, uint64_t /*offset*/, IndexType /*index_type*/) 
 	{
 		// TODO: anything?

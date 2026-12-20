@@ -173,6 +173,44 @@ namespace Vadon::Private::Render
 		frame_graph.resources.push_back(resource);
 	}
 
+	void FrameSystem::update_graph_buffer(FrameGraphHandle graph_handle, const FrameResourceID& resource_id, Vadon::Render::RHI::BufferHandle buffer)
+	{
+		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+		FrameResource* frame_resource = frame_graph.find_resource(resource_id);
+		if (frame_resource == nullptr)
+		{
+			VADON_ERROR("Cannot find resource!");
+			return;
+		}
+
+		if (frame_resource->texture.is_valid() == true)
+		{
+			VADON_ERROR("Mismatch in resource type!");
+			return;
+		}
+
+		frame_resource->buffer = buffer;
+	}
+
+	void FrameSystem::update_graph_texture(FrameGraphHandle graph_handle, const FrameResourceID& resource_id, Vadon::Render::RHI::TextureHandle texture)
+	{
+		FrameGraph& frame_graph = m_graph_pool.get(graph_handle);
+		FrameResource* frame_resource = frame_graph.find_resource(resource_id);
+		if (frame_resource == nullptr)
+		{
+			VADON_ERROR("Cannot find resource!");
+			return;
+		}
+
+		if (frame_resource->buffer.is_valid() == true)
+		{
+			VADON_ERROR("Mismatch in resource type!");
+			return;
+		}
+
+		frame_resource->texture = texture;
+	}
+
 	FrameResource FrameSystem::find_graph_resource(FrameGraphHandle graph_handle, const FrameResourceID& resource_id) const
 	{
 		const FrameGraph& frame_graph = m_graph_pool.get(graph_handle);

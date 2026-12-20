@@ -10,14 +10,11 @@ namespace Vadon::Render::RHI
 		DEFAULT = BT709_G10_16BIT
 	};
 
-	struct PlatformWindowHandle
-	{
-		void* window_handle = nullptr;
-	};
+	using PlatformWindowHandle = uintptr_t;
 
 	struct WindowDescription
 	{
-		PlatformWindowHandle platform_handle = {};
+		PlatformWindowHandle platform_handle = 0;
 		QueueHandle queue;
 		uint16_t width = 0;
 		uint16_t height = 0;

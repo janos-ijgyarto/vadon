@@ -1,5 +1,6 @@
 #ifndef VADON_RENDER_RHI_DEVICE_BARRIER_HPP
 #define VADON_RENDER_RHI_DEVICE_BARRIER_HPP
+#include <Vadon/Render/RHI/Common/Constants.hpp>
 #include <Vadon/Render/RHI/Resource/Buffer.hpp>
 #include <Vadon/Render/RHI/Resource/Shader.hpp>
 #include <Vadon/Render/RHI/Resource/Texture.hpp>
@@ -69,44 +70,43 @@ namespace Vadon::Render::RHI
 	struct AccessStage
 	{
 		AccessFlags access = AccessFlags::NONE;
-		ShaderStage stages = ShaderStage::ALL;
+		PipelineStageFlags stages = PipelineStageFlags::ALL;
 	};
 
     struct AccessLayoutStage
     {
         AccessFlags access = AccessFlags::NONE;
         ResourceLayout layout = ResourceLayout::UNDEFINED;
-        ShaderStage stages = ShaderStage::ALL;
-    };
-
-    struct BufferAccessState
-    {
-        AccessStage stage;
+        PipelineStageFlags stages = PipelineStageFlags::ALL;
     };
 
 	struct BufferBarrier
 	{
 		BufferHandle buffer;
 		AccessStage before;
-        BufferAccessState state_after;
+        AccessStage after;
 	};
-
-    struct TextureAccessState
-    {
-        AccessLayoutStage stage;
-        uint16_t mip_offset = 0;
-        uint16_t mip_count = 0;
-        uint16_t layer_offset = 0;
-        uint16_t layer_count = 0;
-        PlaneFlags planes = PlaneFlags::ALL;
-    };
 
 	struct TextureBarrier
 	{
         TextureHandle texture;
         AccessLayoutStage before;
-        TextureAccessState state_after;
+        AccessLayoutStage after;
+        uint16_t mip_offset = 0;
+        uint16_t mip_count = Constants::c_remaining;
+        uint16_t layer_offset = 0;
+        uint16_t layer_count = Constants::c_remaining;
+        PlaneFlags planes = PlaneFlags::ALL;
 	};
+
+    struct TextureSubresourceStateUpdate
+    {
+        AccessLayoutStage state;
+        uint16_t mip_offset = 0;
+        uint16_t mip_count = Constants::c_remaining;
+        uint16_t layer_offset = 0;
+        uint16_t layer_count = Constants::c_remaining;
+    };
 
 	struct BarrierDescription
 	{
@@ -123,7 +123,8 @@ namespace Vadon::Render::RHI
 
     struct TextureSubresourceUploadDescription
     {
-        std::span<const char> slice_data;
+        const void* data;
+        uint32_t slice_count;
         uint32_t row_pitch;
         uint32_t slice_pitch;
     };

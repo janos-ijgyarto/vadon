@@ -27,6 +27,7 @@ namespace
 	struct NullBufferDescriptor
 	{
 		NullDescriptor srv;
+		NullDescriptor cbv;
 		NullDescriptor uav;
 
 		void destroy(Vadon::Private::Render::RHI::ObjectPoolFreeList& descriptor_pool)
@@ -41,7 +42,7 @@ namespace
 		Vadon::Render::RHI::BufferDescription description;
 		NullBufferDescriptor buffer_descriptor;
 
-		Vadon::Render::RHI::BufferAccessState access_state;
+		Vadon::Render::RHI::AccessStage access_state;
 
 		// NOTE: if valid, this buffer belongs to a streamer
 		Vadon::Render::RHI::StreamerHandle streamer;
@@ -86,6 +87,7 @@ namespace
 	{
 		Vadon::Render::RHI::StreamerDescription description = {};
 		Vadon::Render::RHI::BufferHandle buffer;
+		Vadon::Render::RHI::BufferHandle constant_buffer;
 	};
 
 	struct NullTexture
@@ -99,7 +101,21 @@ namespace
 		// NOTE: if valid, this texture actually belongs to a swap chain
 		Vadon::Render::RHI::WindowHandle window;
 
-		Vadon::Render::RHI::TextureAccessState access_state;
+		std::vector<Vadon::Render::RHI::AccessLayoutStage> subresource_states;
+
+		void set_subresource_states(const Vadon::Render::RHI::TextureSubresourceStateUpdate& state_update)
+		{
+			const uint16_t mip_count = state_update.mip_count == Vadon::Render::RHI::Constants::c_remaining ? description.mip_count - state_update.mip_offset : state_update.mip_count;
+			const uint16_t layer_count = state_update.layer_count == Vadon::Render::RHI::Constants::c_remaining ? description.layer_count - state_update.layer_offset : state_update.layer_count;
+
+			for (uint16_t layer_index = 0; layer_index < layer_count; ++layer_index)
+			{
+				for (uint16_t mip_index = 0; mip_index < mip_count; ++mip_index)
+				{
+					subresource_states[(state_update.layer_offset + layer_index) * description.mip_count + (state_update.mip_offset + mip_index)] = state_update.state;
+				}
+			}
+		}
 	};
 
 	struct NullWindowTexture
@@ -149,9 +165,10 @@ namespace Vadon::Private::Render::RHI::Null
 			{
 				descriptor.srv.heap_index = m_descriptor_heap.resource_pool.get_new_slot();
 			}
-			else if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::CONSTANT) == true)
+			
+			if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::CONSTANT) == true)
 			{
-				descriptor.srv.heap_index = m_descriptor_heap.resource_pool.get_new_slot();
+				descriptor.cbv.heap_index = m_descriptor_heap.resource_pool.get_new_slot();
 			}
 
 			if (Vadon::Utilities::enum_has_any_flag(description.usage, Vadon::Render::RHI::BufferUsage::READ_WRITE) == true)
@@ -185,9 +202,13 @@ namespace Vadon::Private::Render::RHI::Null
 	uint32_t Device::get_buffer_heap_index(BufferHandle buffer_handle, BufferUsage usage) const
 	{
 		const NullBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
-		if (Vadon::Utilities::enum_has_any_flag(usage, BufferUsage::SHADER_RESOURCE | BufferUsage::CONSTANT) == true)
+		if (Vadon::Utilities::enum_has_any_flag(usage, BufferUsage::SHADER_RESOURCE) == true)
 		{
 			return buffer.buffer_descriptor.srv.heap_index;
+		}
+		if (Vadon::Utilities::enum_has_any_flag(usage, BufferUsage::CONSTANT) == true)
+		{
+			return buffer.buffer_descriptor.cbv.heap_index;
 		}
 		if (Vadon::Utilities::enum_has_any_flag(usage, BufferUsage::READ_WRITE) == true)
 		{
@@ -197,13 +218,13 @@ namespace Vadon::Private::Render::RHI::Null
 		return 0;
 	}
 
-	BufferAccessState Device::get_buffer_access_state(BufferHandle buffer_handle) const
+	AccessStage Device::get_buffer_access_state(BufferHandle buffer_handle) const
 	{
 		const NullBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
 		return buffer.access_state;
 	}
 
-	void Device::set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state) 
+	void Device::set_buffer_access_state(BufferHandle buffer_handle, const AccessStage& access_state)
 	{
 		NullBuffer& buffer = m_internal->m_buffers.get(buffer_handle);
 		buffer.access_state = access_state;
@@ -359,7 +380,19 @@ namespace Vadon::Private::Render::RHI::Null
 		NullStreamer& new_streamer = m_internal->m_streamers.get(new_streamer_handle);
 		new_streamer.description = description;
 
-		// Add a placeholder buffer for streamer
+		// Add placeholder buffers for streamer
+		BufferHandle streamer_cbuffer_handle;
+		if (description.constant_buffer_size > 0)
+		{
+			streamer_cbuffer_handle = m_internal->m_buffers.add();
+
+			NullBuffer& streamer_constant_buffer = m_internal->m_buffers.get(streamer_cbuffer_handle);
+			streamer_constant_buffer.streamer = new_streamer_handle;
+
+			// Just add a descriptor for the constant buffer
+			streamer_constant_buffer.buffer_descriptor.cbv.heap_index = m_internal->m_descriptor_heap.resource_pool.get_new_slot();
+		}
+
 		BufferHandle streamer_buffer_handle = m_internal->m_buffers.add();
 
 		NullBuffer& streamer_buffer = m_internal->m_buffers.get(streamer_buffer_handle);
@@ -369,6 +402,12 @@ namespace Vadon::Private::Render::RHI::Null
 		new_streamer.buffer = streamer_buffer_handle;
 
 		return new_streamer_handle;
+	}
+
+	BufferHandle Device::get_streamer_constant_buffer(StreamerHandle streamer_handle) const
+	{
+		NullStreamer& streamer = m_internal->m_streamers.get(streamer_handle);
+		return streamer.constant_buffer;
 	}
 
 	uint32_t Device::stream_constant_data(StreamerHandle /*streamer_handle*/, const void* /*data*/, uint32_t /*data_size*/) 
@@ -416,11 +455,20 @@ namespace Vadon::Private::Render::RHI::Null
 
 		NullStreamer& streamer = m_internal->m_streamers.get(streamer_handle);
 
-		NullBuffer& streamer_buffer = m_internal->m_buffers.get(streamer.buffer);
-		streamer_buffer.buffer_descriptor.destroy(m_internal->m_descriptor_heap.resource_pool);
-		streamer_buffer.streamer.invalidate();
+		{
+			NullBuffer& streamer_buffer = m_internal->m_buffers.get(streamer.buffer);
+			streamer_buffer.buffer_descriptor.destroy(m_internal->m_descriptor_heap.resource_pool);
+			streamer_buffer.streamer.invalidate();
 
-		m_internal->m_buffers.remove(streamer.buffer);
+			m_internal->m_buffers.remove(streamer.buffer);
+		}
+
+		if (streamer.constant_buffer.is_valid() == true)
+		{
+			NullBuffer& streamer_cbuffer = m_internal->m_buffers.get(streamer.constant_buffer);
+			streamer_cbuffer.buffer_descriptor.destroy(m_internal->m_descriptor_heap.resource_pool);
+			streamer_cbuffer.streamer.invalidate();
+		}
 
 		m_internal->m_streamers.remove(streamer_handle);
 	}
@@ -469,6 +517,12 @@ namespace Vadon::Private::Render::RHI::Null
 		return new_texture_handle;
 	}
 
+	TextureDescription Device::get_texture_description(TextureHandle texture_handle) const
+	{
+		const NullTexture& texture = m_internal->m_textures.get(texture_handle);
+		return texture.description;
+	}
+
 	uint32_t Device::get_texture_heap_index(TextureHandle texture_handle, TextureUsage usage) const 
 	{
 		const NullTexture& texture = m_internal->m_textures.get(texture_handle);
@@ -496,16 +550,16 @@ namespace Vadon::Private::Render::RHI::Null
 		return 0;
 	}
 
-	TextureAccessState Device::get_texture_access_state(TextureHandle texture_handle) const
+	std::span<const AccessLayoutStage> Device::get_texture_subresource_states(TextureHandle texture_handle) const
 	{
 		const NullTexture& texture = m_internal->m_textures.get(texture_handle);
-		return texture.access_state;
+		return texture.subresource_states;
 	}
 
-	void Device::set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state) 
+	void Device::set_texture_subresource_states(TextureHandle texture_handle, const TextureSubresourceStateUpdate& state_update)
 	{
 		NullTexture& texture = m_internal->m_textures.get(texture_handle);
-		texture.access_state = access_state;
+		texture.set_subresource_states(state_update);
 	}
 
 	void Device::remove_texture(TextureHandle texture_handle)
@@ -601,13 +655,19 @@ namespace Vadon::Private::Render::RHI::Null
 		return new_window_handle;
 	}
 
-	WindowTexture Device::get_window_next_texture(WindowHandle window_handle, uint32_t frame_count)
+	WindowDescription Device::get_window_description(WindowHandle window_handle) const
+	{
+		const NullWindow& window = m_internal->m_windows.get(window_handle);
+		return window.description;
+	}
+
+	WindowTexture Device::get_window_next_texture(WindowHandle window_handle, uint64_t frame_count)
 	{
 		NullWindow& window = m_internal->m_windows.get(window_handle);
 
-		const uint32_t semaphore_index = frame_count % static_cast<uint32_t>(window.textures.size());
+		const uint64_t semaphore_index = frame_count % window.textures.size();
 
-		uint32_t acquired_index = (semaphore_index + 1) % static_cast<uint32_t>(window.textures.size());
+		uint64_t acquired_index = (semaphore_index + 1) % window.textures.size();
 		const NullWindowTexture& acquired_window_texture = window.textures[acquired_index];
 
 		WindowTexture window_texture = {};
@@ -618,10 +678,14 @@ namespace Vadon::Private::Render::RHI::Null
 		return window_texture;
 	}
 
-	void Device::resize_window(WindowHandle /*window_handle*/, uint32_t /*width*/, uint32_t /*height*/) 
+	void Device::resize_window(WindowHandle window_handle, uint16_t width, uint16_t height)
 	{
-		// TODO: anything?
-		// Update null window size, update null textures and semaphores, etc.
+		NullWindow& window = m_internal->m_windows.get(window_handle);
+		window.description.width = width;
+		window.description.height = height;
+
+		// TODO: anything else?
+		// Update null textures and semaphores, etc.
 	}
 
 	void Device::present_window(WindowHandle window_handle, const WindowTexture& acquired_texture)

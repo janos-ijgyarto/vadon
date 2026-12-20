@@ -6,6 +6,7 @@
 #include <Vadon/Utilities/Enum/EnumBitFlagMapping.hpp>
 
 #include <nri/NRI.h>
+#include <nri/Extensions/NRIDescriptorHeap.h>
 #include <nri/Extensions/NRIStreamer.h>
 
 #include <array>
@@ -91,6 +92,14 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri_desc.stencil = to_nri_attachment_desc(m_device, pass_description.stencil, Vadon::Render::RHI::PlaneFlags::STENCIL);
 
 		m_device.get_nri_core_interface().CmdBeginRendering(*m_nri_command_buffer, nri_desc);
+
+		// Set descriptor heaps
+		// TODO: more flexibility?
+		m_device.get_nri_heap_interface().CmdSetDescriptorHeap(*m_nri_command_buffer, *m_device.get_descriptor_heap());
+
+		// Set the shared pipeline
+		// TODO: more flexibility?
+		m_device.get_nri_core_interface().CmdSetPipelineLayout(*m_nri_command_buffer, nri::BindPoint::GRAPHICS, *m_device.get_shared_layout());
 	}
 
 	void CommandList::end_rendering()
@@ -110,6 +119,7 @@ namespace Vadon::Private::Render::RHI::NRI
 			current_nri_desc = {};
 
 			current_nri_desc.value = to_nri_clear_value(current_description.value, current_description.planes);
+			current_nri_desc.planes = Device::get_nri_plane_bits(current_description.planes);
 			current_nri_desc.colorAttachmentIndex = current_description.target_index;
 		}
 
@@ -145,6 +155,16 @@ namespace Vadon::Private::Render::RHI::NRI
 		nri_desc.offset = description.offset;
 
 		m_device.get_nri_core_interface().CmdSetRootConstants(*m_nri_command_buffer, nri_desc);
+	}
+
+	void CommandList::set_root_buffer(const SetRootBufferDescription& description)
+	{
+		nri::SetRootDescriptorDesc nri_desc = {};
+		nri_desc.rootDescriptorIndex = description.root_index;
+		nri_desc.descriptor = m_device.get_nri_buffer_descriptor(description.buffer, description.usage);
+		nri_desc.offset = description.offset;
+
+		m_device.get_nri_core_interface().CmdSetRootDescriptor(*m_nri_command_buffer, nri_desc);
 	}
 
 	void CommandList::set_index_buffer(BufferHandle buffer_handle, uint64_t offset, IndexType index_type)
@@ -205,7 +225,7 @@ namespace Vadon::Private::Render::RHI::NRI
 
 			nri_barrier.buffer = m_device.get_nri_buffer(current_barrier.buffer);
 			nri_barrier.before = Device::to_nri_access_stage(current_barrier.before);
-			nri_barrier.after = Device::to_nri_access_stage(current_barrier.state_after.stage);
+			nri_barrier.after = Device::to_nri_access_stage(current_barrier.after);
 		}
 
 		std::array<nri::TextureBarrierDesc, 16> nri_texture_barriers;
@@ -220,12 +240,12 @@ namespace Vadon::Private::Render::RHI::NRI
 
 			nri_barrier.texture = m_device.get_nri_texture(current_barrier.texture);
 			nri_barrier.before = Device::to_nri_access_layout_stage(current_barrier.before);
-			nri_barrier.after = Device::to_nri_access_layout_stage(current_barrier.state_after.stage);
-			nri_barrier.mipOffset = current_barrier.state_after.mip_offset;
-			nri_barrier.mipNum = current_barrier.state_after.mip_count;
-			nri_barrier.layerOffset = current_barrier.state_after.layer_offset;
-			nri_barrier.layerNum = current_barrier.state_after.layer_count;
-			nri_barrier.planes = Device::get_nri_plane_bits(current_barrier.state_after.planes);
+			nri_barrier.after = Device::to_nri_access_layout_stage(current_barrier.after);
+			nri_barrier.mipOffset = current_barrier.mip_offset;
+			nri_barrier.mipNum = current_barrier.mip_count;
+			nri_barrier.layerOffset = current_barrier.layer_offset;
+			nri_barrier.layerNum = current_barrier.layer_count;
+			nri_barrier.planes = Device::get_nri_plane_bits(current_barrier.planes);
 		}
 
 		nri::BarrierDesc nri_desc = {};

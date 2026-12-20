@@ -1,6 +1,7 @@
 #include <Vadon/Private/Render/Text/TextSystem.hpp>
 
-#include <Vadon/Render/GraphicsAPI/Texture/TextureSystem.hpp>
+#include <Vadon/Render/RHI/RHISystem.hpp>
+#include <Vadon/Render/RHI/Device/Device.hpp>
 
 #include <Vadon/Utilities/Data/DataUtilities.hpp>
 
@@ -409,40 +410,43 @@ namespace Vadon::Private::Render
 
 		// Create font texture
 		{
-			Vadon::Render::TextureSystem& texture_system = m_engine_core.get_system<Vadon::Render::TextureSystem>();
+			Vadon::Render::RHI::TextureDescription texture_desc = {};
+			texture_desc.width = static_cast<uint16_t>(font_data.texture_dimension);
+			texture_desc.height = static_cast<uint16_t>(font_data.texture_dimension);
+			texture_desc.depth = 1;
+			texture_desc.mip_count = 1;
+			texture_desc.layer_count = 1;
+			texture_desc.format = Vadon::Render::RHI::Format::R32_SFLOAT;
+			texture_desc.sample_count = 1;
+			texture_desc.usage = Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE;
 
-			Vadon::Render::TextureInfo texture_info;
-			texture_info.dimensions.x = font_data.texture_dimension;
-			texture_info.dimensions.y = font_data.texture_dimension;
-			texture_info.mip_levels = 1;
-			texture_info.array_size = 1;
-			texture_info.format = Vadon::Render::GraphicsAPIDataFormat::R32_FLOAT;
-			texture_info.sample_info.count = 1;
-			texture_info.usage = Vadon::Render::ResourceUsage::DEFAULT;
-			texture_info.flags = Vadon::Render::TextureFlags::SHADER_RESOURCE;
+			Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
 
-			// Create texture view
-			Vadon::Render::TextureSRVInfo texture_srv_info;
-			texture_srv_info.format = Vadon::Render::GraphicsAPIDataFormat::R32_FLOAT;
-			texture_srv_info.type = Vadon::Render::TextureSRVType::TEXTURE_2D;
-			texture_srv_info.mip_levels = texture_info.mip_levels;
-			texture_srv_info.most_detailed_mip = 0;
-
-			Vadon::Render::TextureHandle font_texture_handle = texture_system.create_texture(texture_info, finalized_font_texture_data.data());
+			Vadon::Render::RHI::TextureHandle font_texture_handle = rhi_device.create_texture(texture_desc);
 			if (font_texture_handle.is_valid() == false)
 			{
 				return FontHandle();
 			}
 
-			Vadon::Render::SRVHandle font_resource_view = texture_system.create_shader_resource_view(font_texture_handle, texture_srv_info);
-			if (font_resource_view.is_valid() == false)
+			// Upload the data to the texture
 			{
-				// FIXME: remove font texture?
-				return FontHandle();
-			}
+				// TODO: how to select queue?
+				Vadon::Render::RHI::QueueHandle graphics_queue = rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0);
 
-			font_data.texture_handle = font_texture_handle;
-			font_data.texture_srv = font_resource_view;
+				// TODO: create helper function which prepares upload desc from TextureData contents!
+				Vadon::Render::RHI::TextureSubresourceUploadDescription subresource_desc = {};
+				subresource_desc.data = finalized_font_texture_data.data();
+				subresource_desc.slice_count = 1;
+				subresource_desc.row_pitch = static_cast<uint32_t>(font_data.texture_dimension * sizeof(float));
+				subresource_desc.slice_pitch = static_cast<uint32_t>(finalized_font_texture_data.size() * sizeof(float));
+
+				Vadon::Render::RHI::TextureUploadDescription upload_description = {};
+				upload_description.texture = font_texture_handle;
+				upload_description.subresources = { &subresource_desc, 1 };
+				upload_description.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
+
+				rhi_device.upload_resource_data(graphics_queue, {}, { &upload_description, 1 });
+			}
 		}
 
 		// All succesful, store the new font
@@ -458,7 +462,7 @@ namespace Vadon::Private::Render
 		TextRenderData render_data;
 
 		const FontData& font_data = m_font_pool.get(render_info.font);
-		render_data.font_texture_view = font_data.texture_srv;
+		render_data.font_texture = font_data.texture_handle;
 
 		const float font_texture_dimension = static_cast<float>(font_data.texture_dimension);
 

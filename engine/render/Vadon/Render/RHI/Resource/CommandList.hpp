@@ -82,6 +82,14 @@ namespace Vadon::Render::RHI
 		uint32_t offset;
 	};
 
+	struct SetRootBufferDescription
+	{
+		BufferHandle buffer;
+		uint32_t root_index;
+		BufferUsage usage;
+		uint32_t offset;
+	};
+
 	class CommandList
 	{
 	public:
@@ -98,6 +106,8 @@ namespace Vadon::Render::RHI
 
 		virtual void set_graphics_shader(GraphicsShaderHandle shader_handle) = 0;
 		virtual void set_root_constants(const SetRootConstantsDescription& description) = 0;
+		virtual void set_root_buffer(const SetRootBufferDescription& description) = 0;
+		// TODO: texture equivalent?
 		
 		virtual void set_index_buffer(BufferHandle buffer_handle, uint64_t offset, IndexType index_type) = 0;
 

@@ -46,8 +46,8 @@ namespace Vadon::Render::RHI
 
 		virtual BufferHandle create_buffer(const BufferDescription& description) = 0;
 		virtual uint32_t get_buffer_heap_index(BufferHandle buffer_handle, BufferUsage usage) const = 0; // FIXME: ideally we should not have to expose this, shaders should provide interface for mapping handles to descriptors
-		virtual BufferAccessState get_buffer_access_state(BufferHandle buffer_handle) const = 0;
-		virtual void set_buffer_access_state(BufferHandle buffer_handle, const BufferAccessState& access_state) = 0;
+		virtual AccessStage get_buffer_access_state(BufferHandle buffer_handle) const = 0;
+		virtual void set_buffer_access_state(BufferHandle buffer_handle, const AccessStage& access_state) = 0;
 		virtual void remove_buffer(BufferHandle buffer_handle) = 0;
 
 		virtual CommandAllocatorHandle create_command_allocator(QueueHandle queue_handle) = 0;
@@ -72,6 +72,7 @@ namespace Vadon::Render::RHI
 		virtual void remove_graphics_shader(GraphicsShaderHandle shader_handle) = 0;
 
 		virtual StreamerHandle create_streamer(const StreamerDescription& description) = 0;
+		virtual BufferHandle get_streamer_constant_buffer(StreamerHandle streamer_handle) const = 0;
 		virtual uint32_t stream_constant_data(StreamerHandle streamer_handle, const void* data, uint32_t data_size) = 0;
 		virtual StreamerCopyBatch begin_streamer_copy_batch(StreamerHandle streamer_handle) = 0;
 		virtual BufferOffset stream_buffer_data(StreamerHandle streamer_handle, const StreamBufferDataDescription& description) = 0;
@@ -80,9 +81,10 @@ namespace Vadon::Render::RHI
 		virtual void remove_streamer(StreamerHandle streamer_handle) = 0;
 
 		virtual TextureHandle create_texture(const TextureDescription& description) = 0;
+		virtual TextureDescription get_texture_description(TextureHandle texture_handle) const = 0;
 		virtual uint32_t get_texture_heap_index(TextureHandle texture_handle, TextureUsage usage) const = 0; // FIXME: ideally we should not have to expose this, shaders should provide interface for mapping handles to descriptors
-		virtual TextureAccessState get_texture_access_state(TextureHandle texture_handle) const = 0;
-		virtual void set_texture_access_state(TextureHandle texture_handle, const TextureAccessState& access_state) = 0;
+		virtual std::span<const AccessLayoutStage> get_texture_subresource_states(TextureHandle texture_handle) const = 0;
+		virtual void set_texture_subresource_states(TextureHandle texture_handle, const TextureSubresourceStateUpdate& state_update) = 0;
 		virtual void remove_texture(TextureHandle texture_handle) = 0;
 
 		virtual QueueHandle get_queue(QueueType type, uint32_t index = 0) = 0;
@@ -91,8 +93,9 @@ namespace Vadon::Render::RHI
 		virtual void upload_resource_data(QueueHandle queue_handle, std::span<BufferUploadDescription> buffers, std::span<TextureUploadDescription> textures) = 0;
 
 		virtual WindowHandle create_window(const WindowDescription& description) = 0;
-		virtual WindowTexture get_window_next_texture(WindowHandle window_handle, uint32_t frame_count) = 0;
-		virtual void resize_window(WindowHandle window_handle, uint32_t width, uint32_t height) = 0;
+		virtual WindowDescription get_window_description(WindowHandle window_handle) const = 0;
+		virtual WindowTexture get_window_next_texture(WindowHandle window_handle, uint64_t frame_count) = 0;
+		virtual void resize_window(WindowHandle window_handle, uint16_t width, uint16_t height) = 0;
 		virtual void present_window(WindowHandle window_handle, const WindowTexture& acquired_texture) = 0;
 		virtual void remove_window(WindowHandle window_handle) = 0;
 

@@ -31,7 +31,7 @@ namespace Vadon::Render
 		virtual void clear_target(RTVHandle rtv_handle, const Math::Vector4& clear_color) = 0;
 		virtual void clear_depth_stencil(DSVHandle dsv_handle, const DepthStencilClear& clear) = 0;
 
-		virtual void apply_viewport(const Viewport& viewport) = 0;
+		virtual void apply_viewport(const LegacyViewport& viewport) = 0;
 
 		virtual RTVHandle get_window_back_buffer_view(WindowHandle window_handle) = 0;
 	protected:

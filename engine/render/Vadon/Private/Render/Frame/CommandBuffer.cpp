@@ -29,26 +29,10 @@ namespace
 		Vadon::Render::CommandDataHandle destination_textures;
 	};
 
-	struct StreamerCopyBatchBeginData
+	struct StreamerCopyCommandData
 	{
 		Vadon::Render::RHI::StreamerHandle streamer;
-		Vadon::Render::StreamerCopyBatch copy_batch;
-	};
-
-	struct StreamBufferDataCommandData
-	{
-		Vadon::Render::RHI::StreamerHandle streamer;
-		Vadon::Render::StreamerCopyBatch copy_batch;
-		Vadon::Render::CommandDataHandle data_chunks;
-		uint32_t alignment;
-		Vadon::Render::RHI::BufferHandle destination_buffer;
-		uint64_t destination_offset;
-	};
-
-	struct CopyStreamedDataCommandData
-	{
-		Vadon::Render::RHI::StreamerHandle streamer;
-		Vadon::Render::StreamerCopyBatch copy_batch;
+		Vadon::Render::RHI::StreamerCopyBatch copy_batch;
 	};
 
 	struct ClearTargetsData
@@ -62,6 +46,7 @@ namespace Vadon::Private::Render
 {
 	CommandBuffer::CommandBuffer(Vadon::Core::EngineCoreInterface& engine_core)
 		: m_engine_core(engine_core)
+		, m_state(CommandBufferState::IDLE)
 	{
 	}
 
@@ -85,6 +70,8 @@ namespace Vadon::Private::Render
 	void CommandBuffer::begin_render_pass(const RenderPassCommand& pass)
 	{
 		VADON_ASSERT(m_state == CommandBufferState::IDLE, "Invalid state!");
+		m_state = CommandBufferState::RENDER_PASS;
+
 		RenderPassBeginData pass_data;
 		if (pass.input_buffers.empty() == false)
 		{
@@ -105,6 +92,7 @@ namespace Vadon::Private::Render
 	void CommandBuffer::begin_copy_pass(const CopyPassCommand& pass)
 	{
 		VADON_ASSERT(m_state == CommandBufferState::IDLE, "Invalid state!");
+		m_state = CommandBufferState::COPY_PASS;
 
 		CopyPassBeginData pass_data;
 		if (pass.source_buffers.empty() == false)
@@ -127,52 +115,18 @@ namespace Vadon::Private::Render
 		allocate_command(pass_data, CommandType::COPY_PASS_BEGIN);
 	}
 
-	StreamerCopyBatch CommandBuffer::begin_copy_batch(Vadon::Render::RHI::StreamerHandle streamer_handle)
+	void CommandBuffer::copy_streamed_data(Vadon::Render::RHI::StreamerHandle streamer_handle, Vadon::Render::RHI::StreamerCopyBatch copy_batch)
 	{
 		VADON_ASSERT(m_state == CommandBufferState::COPY_PASS, "Invalid state!");
 
-		StreamerCopyBatchBeginData batch_data;
-		batch_data.streamer = streamer_handle;
-		batch_data.copy_batch = static_cast<StreamerCopyBatch>(m_streamer_copy_batches.size());
-
-		m_streamer_copy_batches.push_back(Vadon::Render::RHI::StreamerCopyBatch{ 0 });
-
-		internal_allocate_command(&batch_data, sizeof(StreamerCopyBatchBeginData), CommandType::STREAMER_COPY_BATCH);
-
-		return batch_data.copy_batch;
-	}
-
-	void Vadon::Private::Render::CommandBuffer::stream_buffer_data(const StreamBufferDataCommand& command)
-	{
-		// Must be in a copy pass if we are copying to a specific buffer
-		if (command.destination_buffer.is_valid() == true)
-		{
-			VADON_ASSERT(m_state == CommandBufferState::COPY_PASS, "Invalid state!");
-		}
-
-		StreamBufferDataCommandData command_data = {};
-		command_data.streamer = command.streamer;
-		command_data.copy_batch = command.copy_batch;
-		command_data.data_chunks = allocate_data(command.data_chunks.data(), command.data_chunks.size_bytes());
-		command_data.alignment = command.alignment;
-		command_data.destination_buffer = command.destination_buffer;
-		command_data.destination_offset = command.destination_offset;
-
-		internal_allocate_command(&command_data, sizeof(StreamBufferDataCommandData), CommandType::STREAM_BUFFER_DATA);
-	}
-
-	void CommandBuffer::copy_streamed_data(Vadon::Render::RHI::StreamerHandle streamer_handle, StreamerCopyBatch copy_batch)
-	{
-		VADON_ASSERT(m_state == CommandBufferState::COPY_PASS, "Invalid state!");
-
-		CopyStreamedDataCommandData command_data = {};
+		StreamerCopyCommandData command_data = {};
 		command_data.streamer = streamer_handle;
 		command_data.copy_batch = copy_batch;
 
-		internal_allocate_command(&command_data, sizeof(CopyStreamedDataCommandData), CommandType::COPY_STREAMED_DATA);
+		internal_allocate_command(&command_data, sizeof(StreamerCopyCommandData), CommandType::STREAMER_COPY_DATA);
 	}
 
-	void CommandBuffer::clear_targets(std::span<Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles)
+	void CommandBuffer::clear_targets(std::span<const Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<const Vadon::Math::RectangleInt> rectangles)
 	{
 		ClearTargetsData clear_targets_data = {};
 		if (descriptions.empty() == false)
@@ -189,7 +143,7 @@ namespace Vadon::Private::Render
 
 	void CommandBuffer::dispatch(Vadon::Render::RHI::CommandList& rhi_command_list)
 	{
-		if (m_data.empty() == true)
+		if (m_commands.empty() == true)
 		{
 			return;
 		}
@@ -208,10 +162,9 @@ namespace Vadon::Private::Render
 				}
 			};
 
-		size_t command_data_offset = 0;
-		while (command_data_offset < m_commands.size())
+		const char* current_command_ptr = m_commands.data();
+		while (current_command_ptr < (m_commands.data() + m_commands.size()))
 		{
-			const char* current_command_ptr = m_commands.data() + command_data_offset;
 			const CommandType current_command_type = *reinterpret_cast<const CommandType*>(current_command_ptr);
 			const char* current_payload_ptr = current_command_ptr + sizeof(CommandType);
 			switch (current_command_type)
@@ -220,9 +173,9 @@ namespace Vadon::Private::Render
 			{
 				const DrawCommand* draw_command = reinterpret_cast<const DrawCommand*>(current_payload_ptr);
 
-				if(m_last_graphics_state.shader != draw_command->shader)
+				if (m_last_graphics_state.shader != draw_command->shader)
 				{
-					rhi_command_list.set_graphics_shader(m_last_graphics_state.shader);
+					rhi_command_list.set_graphics_shader(draw_command->shader);
 
 					m_last_graphics_state.shader = draw_command->shader;
 				}
@@ -231,7 +184,10 @@ namespace Vadon::Private::Render
 
 				if (m_last_graphics_state.index_buffer != draw_command->index_buffer)
 				{
-					rhi_command_list.set_index_buffer(draw_command->index_buffer.buffer, draw_command->index_buffer.offset, draw_command->index_buffer.type);
+					if (draw_command->index_buffer.buffer.is_valid() == true)
+					{
+						rhi_command_list.set_index_buffer(draw_command->index_buffer.buffer, draw_command->index_buffer.offset, draw_command->index_buffer.type);
+					}
 					m_last_graphics_state.index_buffer = draw_command->index_buffer;
 				}
 
@@ -296,7 +252,7 @@ namespace Vadon::Private::Render
 				std::vector<Vadon::Render::RHI::RenderPassTarget> pass_targets;
 				if (pass_begin_data->targets.is_valid() == true)
 				{
-					std::span<Vadon::Render::RHI::TextureHandle> target_textures(reinterpret_cast<Vadon::Render::RHI::TextureHandle*>(m_data.data() + pass_begin_data->targets.offset), pass_begin_data->targets.size);
+					std::span<Vadon::Render::RHI::TextureHandle> target_textures(reinterpret_cast<Vadon::Render::RHI::TextureHandle*>(m_data.data() + pass_begin_data->targets.offset), pass_begin_data->targets.size / sizeof(Vadon::Render::RHI::TextureHandle));
 
 					for (Vadon::Render::RHI::TextureHandle current_texture : target_textures)
 					{
@@ -329,6 +285,13 @@ namespace Vadon::Private::Render
 				advance_command_ptr(current_command_ptr, 0, 0);
 			}
 			break;
+			case CommandType::SET_ROOT_BUFFER:
+			{
+				const Vadon::Render::RHI::SetRootBufferDescription* set_root_buffer = reinterpret_cast<const Vadon::Render::RHI::SetRootBufferDescription*>(current_payload_ptr);
+				rhi_command_list.set_root_buffer(*set_root_buffer);
+				advance_command_ptr(current_command_ptr, sizeof(Vadon::Render::RHI::SetRootBufferDescription), 0);
+			}
+			break;
 			case CommandType::COPY_PASS_BEGIN:
 			{
 				const CopyPassBeginData* pass_begin_data = reinterpret_cast<const CopyPassBeginData*>(current_payload_ptr);
@@ -355,55 +318,22 @@ namespace Vadon::Private::Render
 				advance_command_ptr(current_command_ptr, 0, 0);
 			}
 			break;
-			case CommandType::STREAMER_COPY_BATCH:
+			case CommandType::STREAMER_COPY_DATA:
 			{
-				const StreamerCopyBatchBeginData* copy_batch_data = reinterpret_cast<const StreamerCopyBatchBeginData*>(current_payload_ptr);
+				const StreamerCopyCommandData* streamer_copy_data = reinterpret_cast<const StreamerCopyCommandData*>(current_payload_ptr);
 
-				Vadon::Render::RHI::StreamerCopyBatch rhi_copy_batch = rhi_device.begin_streamer_copy_batch(copy_batch_data->streamer);
-				m_streamer_copy_batches[copy_batch_data->copy_batch] = rhi_copy_batch;
+				rhi_command_list.copy_streamed_data(streamer_copy_data->streamer, streamer_copy_data->copy_batch);
 
-				advance_command_ptr(current_command_ptr, sizeof(StreamerCopyBatchBeginData), 0);
+				advance_command_ptr(current_command_ptr, sizeof(StreamerCopyCommandData), 0);
 			}
 			break;
-			case CommandType::STREAM_BUFFER_DATA:
+			case CommandType::STREAMER_END_FRAME:
 			{
-				const StreamBufferDataCommandData* stream_command_data = reinterpret_cast<const StreamBufferDataCommandData*>(current_payload_ptr);
+				const Vadon::Render::RHI::StreamerHandle* streamer_handle = reinterpret_cast<const Vadon::Render::RHI::StreamerHandle*>(current_payload_ptr);
 
-				if (stream_command_data->data_chunks.is_valid() == true)
-				{
-					std::span<Vadon::Render::CommandDataHandle> data_batches(reinterpret_cast<Vadon::Render::CommandDataHandle*>(m_data.data() + stream_command_data->data_chunks.offset), stream_command_data->data_chunks.size);
+				rhi_device.end_streamer_frame(*streamer_handle);
 
-					std::vector<Vadon::Render::RHI::DataBatch> rhi_data_batches;
-					for (const Vadon::Render::CommandDataHandle& current_data_batch : data_batches)
-					{
-						Vadon::Render::RHI::DataBatch current_rhi_data_batch;
-						current_rhi_data_batch.data = m_data.data() + current_data_batch.offset;
-						current_rhi_data_batch.size = current_data_batch.size;
-
-						rhi_data_batches.push_back(current_rhi_data_batch);
-					}
-
-					Vadon::Render::RHI::StreamBufferDataDescription stream_desc = {};
-					stream_desc.batches = rhi_data_batches;
-					stream_desc.alignment = stream_command_data->alignment;
-					stream_desc.copy_batch = stream_command_data->destination_buffer.is_valid() ? m_streamer_copy_batches[stream_command_data->copy_batch] : 0;
-					stream_desc.destination_buffer = stream_command_data->destination_buffer;
-					stream_desc.destination_offset = stream_command_data->destination_offset;
-
-					rhi_device.stream_buffer_data(stream_command_data->streamer, stream_desc);
-				}
-
-				advance_command_ptr(current_command_ptr, sizeof(StreamBufferDataCommand), 0);
-			}
-			break;
-			case CommandType::COPY_STREAMED_DATA:
-			{
-				const CopyStreamedDataCommandData* copy_streamed_data = reinterpret_cast<const CopyStreamedDataCommandData*>(current_payload_ptr);
-
-				// TODO: also clear the entry?
-				rhi_command_list.copy_streamed_data(copy_streamed_data->streamer, copy_streamed_data->copy_batch);
-
-				advance_command_ptr(current_command_ptr, sizeof(CopyStreamedDataCommandData), 0);
+				advance_command_ptr(current_command_ptr, sizeof(Vadon::Render::RHI::StreamerHandle), 0);
 			}
 			break;
 			case CommandType::CLEAR_TARGETS:
@@ -412,11 +342,11 @@ namespace Vadon::Private::Render
 
 				if (clear_targets_data->targets.is_valid() == true)
 				{
-					std::span<Vadon::Render::RHI::ClearTargetDescription> clear_descriptions(reinterpret_cast<Vadon::Render::RHI::ClearTargetDescription*>(m_data.data() + clear_targets_data->targets.offset), clear_targets_data->targets.size);
+					std::span<Vadon::Render::RHI::ClearTargetDescription> clear_descriptions(reinterpret_cast<Vadon::Render::RHI::ClearTargetDescription*>(m_data.data() + clear_targets_data->targets.offset), clear_targets_data->targets.size / sizeof(Vadon::Render::RHI::ClearTargetDescription));
 					std::span<Vadon::Math::RectangleInt> rectangles;
 					if (clear_targets_data->rectangles.is_valid() == true)
 					{
-						rectangles = std::span<Vadon::Math::RectangleInt>(reinterpret_cast<Vadon::Math::RectangleInt*>(m_data.data() + clear_targets_data->rectangles.offset), clear_targets_data->rectangles.size);
+						rectangles = std::span<Vadon::Math::RectangleInt>(reinterpret_cast<Vadon::Math::RectangleInt*>(m_data.data() + clear_targets_data->rectangles.offset), clear_targets_data->rectangles.size / sizeof(Vadon::Math::RectangleInt));
 					}
 
 					rhi_command_list.clear_targets(clear_descriptions, rectangles);
@@ -458,11 +388,16 @@ namespace Vadon::Private::Render
 			rhi_device.set_buffer_access_state(buffer_handle, buffer_pair.second);
 		}
 
+		// FIXME: for now, we don't do layer/mip granularity, just set state for all layers/mips
 		for (const auto& texture_pair : m_texture_states)
 		{
 			Vadon::Render::RHI::TextureHandle texture_handle;
 			texture_handle.handle.from_uint(texture_pair.first);
-			rhi_device.set_texture_access_state(texture_handle, texture_pair.second);
+			
+			Vadon::Render::RHI::TextureSubresourceStateUpdate state_update = {};
+			state_update.state = texture_pair.second;
+
+			rhi_device.set_texture_subresource_states(texture_handle, state_update);
 		}
 	}
 
@@ -473,12 +408,11 @@ namespace Vadon::Private::Render
 		m_buffer_states.clear();
 		m_texture_states.clear();
 		m_last_graphics_state = GraphicsState{};
-		m_streamer_copy_batches.clear();
 	}
 
 	void CommandBuffer::internal_allocate_command(const void* data, size_t size, CommandType type)
 	{
-		const size_t prev_size = m_data.size();
+		const size_t prev_size = m_commands.size();
 
 		uint32_t entry_count = 0;
 
@@ -503,9 +437,9 @@ namespace Vadon::Private::Render
 		}
 
 		size_t combined_size = sizeof(CommandType) + size + (entry_count > 0 ? sizeof(uint32_t) : 0);
-		m_data.resize(m_data.size() + combined_size);
+		m_commands.resize(m_commands.size() + combined_size);
 
-		char* dest_ptr = m_data.data() + prev_size;
+		char* dest_ptr = m_commands.data() + prev_size;
 		
 		memcpy(dest_ptr, &type, sizeof(CommandType));
 		dest_ptr += sizeof(CommandType);
@@ -529,7 +463,7 @@ namespace Vadon::Private::Render
 			return;
 		}
 
-		std::span<Vadon::Render::RHI::BufferHandle> buffer_handles(reinterpret_cast<Vadon::Render::RHI::BufferHandle*>(m_data.data() + buffers.offset), buffers.size);
+		std::span<Vadon::Render::RHI::BufferHandle> buffer_handles(reinterpret_cast<Vadon::Render::RHI::BufferHandle*>(m_data.data() + buffers.offset), buffers.size / sizeof(Vadon::Render::RHI::BufferHandle));
 
 		for (Vadon::Render::RHI::BufferHandle current_buffer : buffer_handles)
 		{
@@ -548,7 +482,7 @@ namespace Vadon::Private::Render
 			return;
 		}
 
-		std::span<Vadon::Render::RHI::TextureHandle> texture_handles(reinterpret_cast<Vadon::Render::RHI::TextureHandle*>(m_data.data() + textures.offset), textures.size);
+		std::span<Vadon::Render::RHI::TextureHandle> texture_handles(reinterpret_cast<Vadon::Render::RHI::TextureHandle*>(m_data.data() + textures.offset), textures.size / sizeof(Vadon::Render::RHI::TextureHandle));
 
 		for (Vadon::Render::RHI::TextureHandle current_texture : texture_handles)
 		{
@@ -565,7 +499,7 @@ namespace Vadon::Private::Render
 		Vadon::Render::RHI::BufferBarrier barrier;
 
 		auto buffer_state_it = m_buffer_states.find(buffer_handle.handle.to_uint());
-		Vadon::Render::RHI::BufferAccessState prev_access_state;
+		Vadon::Render::RHI::AccessStage prev_access_state;
 		if (buffer_state_it == m_buffer_states.end())
 		{
 			Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
@@ -576,7 +510,7 @@ namespace Vadon::Private::Render
 			prev_access_state = buffer_state_it->second;
 		}
 
-		barrier.before = prev_access_state.stage;
+		barrier.before = prev_access_state;
 		Vadon::Render::RHI::AccessFlags access_flags_after = Vadon::Render::RHI::AccessFlags::NONE;
 		switch (state)
 		{
@@ -604,15 +538,16 @@ namespace Vadon::Private::Render
 			VADON_ERROR("Invalid transition!");
 		}
 
-		if (prev_access_state.stage.access == access_flags_after)
+		if (prev_access_state.access == access_flags_after)
 		{
 			// Nothing to do
 			return barrier;
 		}
 
-		barrier.state_after.stage.access = access_flags_after;
+		barrier.after.access = access_flags_after;
+		barrier.buffer = buffer_handle;
 
-		m_buffer_states[buffer_handle.handle.to_uint()] = barrier.state_after;
+		m_buffer_states[buffer_handle.handle.to_uint()] = barrier.after;
 		
 		return barrier;
 	}
@@ -622,80 +557,67 @@ namespace Vadon::Private::Render
 		Vadon::Render::RHI::TextureBarrier barrier;
 
 		auto texture_state_it = m_texture_states.find(texture_handle.handle.to_uint());
-		Vadon::Render::RHI::TextureAccessState prev_access_state;
+		Vadon::Render::RHI::AccessLayoutStage prev_access_state;
 		if (texture_state_it == m_texture_states.end())
 		{
+			// FIXME: for now, we don't do layer/mip granularity, just assume first subresource has the state for all subresources
 			Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
-			prev_access_state = rhi_device.get_texture_access_state(texture_handle);
+			prev_access_state = rhi_device.get_texture_subresource_states(texture_handle).front();
 		}
 		else
 		{
 			prev_access_state = texture_state_it->second;
 		}
 
-		barrier.before = prev_access_state.stage;
+		barrier.before = prev_access_state;
+		Vadon::Render::RHI::AccessLayoutStage state_after;
 		switch (state)
 		{
 		case ResourceState::READ_ONLY:
 		{
-			if (prev_access_state.stage.access == Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE)
-			{
-				// Nothing to do
-				return barrier;
-			}
-
-			barrier.state_after.stage.access = Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE;
+			state_after.access = Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE;
+			state_after.layout = Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE;
 		}
 		break;
 		case ResourceState::READ_WRITE:
 		{
-			if (prev_access_state.stage.access == Vadon::Render::RHI::AccessFlags::READ_WRITE_RESOURCE)
-			{
-				// Nothing to do
-				return barrier;
-			}
-
-			barrier.state_after.stage.access = Vadon::Render::RHI::AccessFlags::READ_WRITE_RESOURCE;
+			state_after.access = Vadon::Render::RHI::AccessFlags::READ_WRITE_RESOURCE;
+			state_after.layout = Vadon::Render::RHI::ResourceLayout::READ_WRITE_RESOURCE;
 		}
 		break;
 		case ResourceState::TARGET:
 		{
-			if (prev_access_state.stage.access == Vadon::Render::RHI::AccessFlags::RENDER_TARGET)
-			{
-				// Nothing to do
-				return barrier;
-			}
-
-			barrier.state_after.stage.access = Vadon::Render::RHI::AccessFlags::RENDER_TARGET;
+			state_after.access = Vadon::Render::RHI::AccessFlags::RENDER_TARGET;
+			state_after.layout = Vadon::Render::RHI::ResourceLayout::RENDER_TARGET;
 		}
 		break;
 		case ResourceState::COPY_SOURCE:
 		{
-			if (prev_access_state.stage.access == Vadon::Render::RHI::AccessFlags::COPY_SOURCE)
-			{
-				// Nothing to do
-				return barrier;
-			}
-
-			barrier.state_after.stage.access = Vadon::Render::RHI::AccessFlags::COPY_SOURCE;
+			state_after.access = Vadon::Render::RHI::AccessFlags::COPY_SOURCE;
+			state_after.layout = Vadon::Render::RHI::ResourceLayout::COPY_SOURCE;
 		}
 		break;
 		case ResourceState::COPY_DESTINATION:
 		{
-			if (prev_access_state.stage.access == Vadon::Render::RHI::AccessFlags::COPY_DESTINATION)
-			{
-				// Nothing to do
-				return barrier;
-			}
-
-			barrier.state_after.stage.access = Vadon::Render::RHI::AccessFlags::COPY_DESTINATION;
+			state_after.access = Vadon::Render::RHI::AccessFlags::COPY_DESTINATION;
+			state_after.layout = Vadon::Render::RHI::ResourceLayout::COPY_DESTINATION;
 		}
 		break;
 		default:
 			VADON_ERROR("Invalid transition!");
 		}
 
-		m_texture_states[texture_handle.handle.to_uint()] = barrier.state_after;
+		if ((prev_access_state.access == state_after.access)
+			&& (prev_access_state.layout == state_after.layout))
+		{
+			// Nothing to do
+			return barrier;
+		}
+
+		barrier.after = state_after;
+		barrier.texture = texture_handle;
+
+		m_texture_states[texture_handle.handle.to_uint()] = barrier.after;
 
 		return barrier;
 	}

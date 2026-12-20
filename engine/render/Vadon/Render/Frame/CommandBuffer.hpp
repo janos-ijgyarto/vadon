@@ -15,6 +15,7 @@ namespace Vadon::Render::RHI
 {
 	class CommandList;
 	struct ClearTargetDescription;
+	struct SetRootBufferDescription;
 }
 namespace Vadon::Render
 {
@@ -23,19 +24,19 @@ namespace Vadon::Render
 
 	struct RenderPassCommand
 	{
-		std::span<RHI::BufferHandle> input_buffers;
-		std::span<RHI::TextureHandle> input_textures;
+		std::span<const RHI::BufferHandle> input_buffers;
+		std::span<const RHI::TextureHandle> input_textures;
 
-		std::span<RHI::TextureHandle> targets;
+		std::span<const RHI::TextureHandle> targets;
 	};
 
 	struct CopyPassCommand
 	{
-		std::span<RHI::BufferHandle> source_buffers;
-		std::span<RHI::TextureHandle> source_textures;
+		std::span<const RHI::BufferHandle> source_buffers;
+		std::span<const RHI::TextureHandle> source_textures;
 
-		std::span<RHI::BufferHandle> destination_buffers;
-		std::span<RHI::TextureHandle> destination_textures;
+		std::span<const RHI::BufferHandle> destination_buffers;
+		std::span<const RHI::TextureHandle> destination_textures;
 	};
 
 	struct CommandDataHandle
@@ -49,21 +50,11 @@ namespace Vadon::Render
 		bool operator!=(const CommandDataHandle& other) const { return (offset != other.offset) || (size != other.size); }
 	};
 
-	using StreamerCopyBatch = uint32_t;
-
-	struct StreamBufferDataCommand
-	{
-		RHI::StreamerHandle streamer;
-		StreamerCopyBatch copy_batch;
-		std::span<CommandDataHandle> data_chunks;
-		uint32_t alignment;
-		RHI::BufferHandle destination_buffer;
-		uint64_t destination_offset;
-	};
-
 	class CommandBuffer
 	{
 	public:
+		virtual ~CommandBuffer() {}
+
 		virtual CommandDataHandle allocate_data(const void* data, size_t size) = 0;
 
 		virtual void compute_dispatch(const ComputeCommand& command) = 0;
@@ -72,17 +63,23 @@ namespace Vadon::Render
 		virtual void begin_render_pass(const RenderPassCommand& pass) = 0;
 		virtual void end_render_pass() = 0;
 
+		virtual void set_root_buffer(const Vadon::Render::RHI::SetRootBufferDescription& description) = 0;
+
 		virtual void begin_copy_pass(const CopyPassCommand& pass) = 0;
 		virtual void end_copy_pass() = 0;
 
-		virtual StreamerCopyBatch begin_copy_batch(RHI::StreamerHandle streamer_handle) = 0;
-		virtual void stream_buffer_data(const StreamBufferDataCommand& command) = 0;
-		virtual void copy_streamed_data(RHI::StreamerHandle streamer_handle, StreamerCopyBatch copy_batch) = 0;
+		// NOTE: adding data to the streamer can happen on the client side
+		// The copy command is what needs to be delegated to the command buffer
+		virtual void copy_streamed_data(RHI::StreamerHandle streamer_handle, RHI::StreamerCopyBatch copy_batch) = 0;
 
-		virtual void clear_targets(std::span<Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<Vadon::Math::RectangleInt> rectangles) = 0;
+		// FIXME: this is not ideal!
+		// Streamer frame should be ended right at the very end
+		virtual void end_streamer_frame(RHI::StreamerHandle streamer_handle) = 0;
 
-		virtual void set_scissors(std::span<ScissorRectangle> scissors) = 0;
-		virtual void set_viewports(std::span<Viewport> viewports) = 0;
+		virtual void clear_targets(std::span<const Vadon::Render::RHI::ClearTargetDescription> descriptions, std::span<const Vadon::Math::RectangleInt> rectangles) = 0;
+
+		virtual void set_scissors(std::span<const ScissorRectangle> scissors) = 0;
+		virtual void set_viewports(std::span<const Viewport> viewports) = 0;
 
 		virtual void dispatch(Vadon::Render::RHI::CommandList& rhi_command_list) = 0;
 		virtual void clear() = 0;

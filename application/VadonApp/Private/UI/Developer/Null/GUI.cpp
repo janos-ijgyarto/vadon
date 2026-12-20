@@ -14,7 +14,7 @@ namespace VadonApp::Private::UI::Developer::Null
 
     // TODO: implement some kind of "null GUI stack" so we can see what the app is trying to draw, even if the dev GUI is disabled?
 
-    void GUISystem::start_frame()
+    void GUISystem::start_frame(const VadonApp::UI::Developer::GUIPlatformState& /*platform_state*/)
     {
         // TODO!!!
     }
@@ -24,7 +24,7 @@ namespace VadonApp::Private::UI::Developer::Null
         // TODO!!!
     }
 
-    void GUISystem::render()
+    void GUISystem::render(Vadon::Render::CommandBuffer& /*command_buffer*/, const VadonApp::UI::Developer::GUIRenderContext& /*context*/)
     {
         // TODO!!!
     }

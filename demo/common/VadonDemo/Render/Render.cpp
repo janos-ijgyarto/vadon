@@ -6,16 +6,19 @@
 
 #include <Vadon/ECS/World/World.hpp>
 
+#include <Vadon/Model/Resource/ResourceSystem.hpp>
+
 #include <Vadon/Render/Canvas/CanvasSystem.hpp>
 #include <Vadon/Render/Canvas/CommandBuffer.hpp>
 
-#include <Vadon/Render/GraphicsAPI/Resource/ResourceSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Shader/ShaderSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/Texture/TextureSystem.hpp>
+#include <Vadon/Render/RHI/RHISystem.hpp>
+#include <Vadon/Render/RHI/Device/Device.hpp>
 
-#include <Vadon/Model/Resource/ResourceSystem.hpp>
+#include <Vadon/Render/Utilities/EmbeddedShader.hpp>
 
-#include <filesystem>
+// TODO: implement base shaders for general-purpose fullscreen effects!
+#include <VadonDemo/Render/CopyShader_VS.hpp>
+#include <VadonDemo/Render/CopyShader_PS.hpp>
 
 namespace
 {
@@ -185,10 +188,9 @@ namespace VadonDemo::Render
 			return;
 		}
 
-		command_buffer.set_texture(Vadon::Render::Canvas::Texture{ sprite_texture->texture_srv });
-
 		Vadon::Render::Canvas::Sprite sprite;
 		sprite.dimensions.size = sprite_component->tile_size;
+		sprite.texture = sprite_texture->texture;
 		const Vadon::Render::Vector2 tile_offset = sprite_component->tile_size * 0.5f;
 		for (int current_x = min_index.x; current_x < max_index.x; ++current_x)
 		{
@@ -287,36 +289,61 @@ namespace VadonDemo::Render
 			return false;
 		}
 
-		Vadon::Render::TextureSystem& texture_system = engine_core.get_system<Vadon::Render::TextureSystem>();
-		Vadon::Render::TextureHandle render_texture_handle = texture_system.create_texture_from_memory(texture_file_buffer.size(), texture_file_buffer.data());
-		if (texture_handle.is_valid() == false)
+		Vadon::Render::RHI::RHISystem& rhi_system = engine_core.get_system<Vadon::Render::RHI::RHISystem>();
+		const Vadon::Render::RHI::TextureData* texture_data = rhi_system.load_dds_texture(texture_file_buffer.data(), texture_file_buffer.size());
+		if (texture_data == nullptr)
 		{
+			// TODO: log error?
 			return false;
 		}
 
-		// Create texture view
-		// FIXME: we are guessing the texture is compatible, should have a way to verify it!
-		const Vadon::Render::TextureInfo texture_info = texture_system.get_texture_info(render_texture_handle);
-
-		Vadon::Render::TextureSRVInfo texture_srv_info;
-		texture_srv_info.format = texture_info.format;
-		texture_srv_info.type = Vadon::Render::TextureSRVType::TEXTURE_2D;
-		texture_srv_info.mip_levels = texture_info.mip_levels;
-		texture_srv_info.most_detailed_mip = 0;
-
-		Vadon::Render::SRVHandle srv_handle = texture_system.create_shader_resource_view(render_texture_handle, texture_srv_info);
-		if (srv_handle.is_valid() == false)
+		// FIXME: allow using multiple layers/mips?
+		const Vadon::Render::RHI::TextureLayerData layer_data = texture_data->get_layer_data(0, 0);
+		if (layer_data.is_valid() == false)
 		{
-			texture_system.remove_texture(render_texture_handle);
+			// TODO: log error?
 			return false;
 		}
 
-		texture_resource->texture = render_texture_handle;
-		texture_resource->texture_srv = srv_handle;
+		Vadon::Render::RHI::TextureDescription texture_desc = {};
+		texture_desc.type = texture_data->get_type();
+		texture_desc.format = texture_data->get_format();
+		texture_desc.usage = Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE;
+
+		texture_desc.width = static_cast<uint16_t>(texture_data->get_width());
+		texture_desc.height = static_cast<uint16_t>(texture_data->get_height());
+		texture_desc.depth = static_cast<uint16_t>(texture_data->get_depth());
+		texture_desc.mip_count = static_cast<uint16_t>(texture_data->get_mip_count());
+		texture_desc.layer_count = static_cast<uint16_t>(texture_data->get_layer_count());
+		texture_desc.sample_count = 1;
+
+		Vadon::Render::RHI::Device& rhi_device = rhi_system.get_device();
+		Vadon::Render::RHI::TextureHandle rhi_texture_handle = rhi_device.create_texture(texture_desc);
+		
+		// Upload the data to the texture
+		{
+			// TODO: how to select queue?
+			Vadon::Render::RHI::QueueHandle graphics_queue = rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0);
+
+			// TODO: create helper function which prepares upload desc from TextureData contents!
+			Vadon::Render::RHI::TextureSubresourceUploadDescription subresource_desc = {};
+			subresource_desc.data = layer_data.data;
+			subresource_desc.slice_count = 1;
+			subresource_desc.row_pitch = layer_data.row_pitch;
+			subresource_desc.slice_pitch = layer_data.slice_pitch;
+
+			Vadon::Render::RHI::TextureUploadDescription upload_description = {};
+			upload_description.texture = rhi_texture_handle;
+			upload_description.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
+
+			rhi_device.upload_resource_data(graphics_queue, {}, { &upload_description, 1 });
+		}
+
+		texture_resource->texture = rhi_texture_handle;
 		return true;
 	}
 
-	void Render::unload_texture_resource(TextureResourceID texture_id) const
+	void Render::unload_texture_resource(TextureResourceID texture_id, uint64_t frame_index)
 	{
 		Vadon::Core::EngineCoreInterface& engine_core = m_core.get_engine_core();
 		Vadon::Model::ResourceSystem& resource_system = engine_core.get_system<Vadon::Model::ResourceSystem>();
@@ -330,76 +357,61 @@ namespace VadonDemo::Render
 		}
 
 		// Unload previous texture
-		Vadon::Render::TextureSystem& texture_system = engine_core.get_system<Vadon::Render::TextureSystem>();
-		texture_system.remove_texture(texture_resource->texture);
+		TextureRemoveEntry remove_entry = {};
+		remove_entry.frame_index = frame_index;
+		remove_entry.texture = texture_resource->texture;
+
 		texture_resource->texture.invalidate();
 
-		engine_core.get_system<Vadon::Render::ResourceSystem>().remove_srv(texture_resource->texture_srv);
-		texture_resource->texture_srv.invalidate();
+		m_texture_remove_queue.push_back(remove_entry);
 	}
 
-	bool Render::init_shader_resource(ShaderResourceID shader_id) const
+	bool Render::init_shader_resource(ShaderResourceID /*shader_id*/) const
 	{
-		Vadon::Core::EngineCoreInterface& engine_core = m_core.get_engine_core();
-		Vadon::Model::ResourceSystem& resource_system = engine_core.get_system<Vadon::Model::ResourceSystem>();
-
-		const ShaderResourceHandle shader_handle = resource_system.load_resource(shader_id);
-		ShaderResource* shader_resource = resource_system.get_resource(shader_handle);
-		if (shader_resource->pixel_shader.is_valid() == false)
-		{
-			// Nothing to do
-			return true;
-		}
-
-		const Vadon::Core::FileInfo shader_file_info = resource_system.get_file_resource_info(shader_resource->shader_file);
-		if (shader_file_info.is_valid() == false)
-		{
-			return false;
-		}
-
-		Vadon::Core::RawFileDataBuffer shader_file_buffer;
-		if (resource_system.load_file_resource_data(shader_resource->shader_file, shader_file_buffer) == false)
-		{
-			return false;
-		}
-
-		// TODO: validate file?
-		Vadon::Render::ShaderInfo shader_info;
-
-		const std::string shader_name_string = std::filesystem::path(shader_file_info.path).stem().generic_string();
-
-		// TODO: at the moment we always expect a pixel shader in this exact format
-		// Need to extend API to support shader files in general!
-		shader_info.name = shader_name_string;
-		shader_info.type = Vadon::Render::ShaderType::PIXEL;
-
-		Vadon::Render::ShaderSystem& shader_system = engine_core.get_system<Vadon::Render::ShaderSystem>();
-		shader_resource->pixel_shader = shader_system.create_shader(shader_info, shader_file_buffer.data(), shader_file_buffer.size());
-		if (shader_resource->pixel_shader.is_valid() == false)
-		{
-			return false;
-		}
-
-		return true;
+		// TODO!
+		return false;
 	}
 
-	void Render::unload_shader_resource(ShaderResourceID shader_id) const
+	void Render::unload_shader_resource(ShaderResourceID /*shader_id*/)
+	{
+		// TODO!
+	}
+
+	void Render::update(uint64_t frame_index)
+	{
+		constexpr uint64_t c_deferred_remove_delay = 3;
+		
+		Vadon::Core::EngineCoreInterface& engine_core = m_core.get_engine_core();
+		Vadon::Render::RHI::RHISystem& rhi_system = engine_core.get_system<Vadon::Render::RHI::RHISystem>();
+		Vadon::Render::RHI::Device& rhi_device = rhi_system.get_device();
+
+		for (size_t entry_index = 0; entry_index < m_texture_remove_queue.size();)
+		{
+			TextureRemoveEntry& current_entry = m_texture_remove_queue[entry_index];
+			if (frame_index > (current_entry.frame_index + c_deferred_remove_delay))
+			{
+				rhi_device.remove_texture(current_entry.texture);
+				m_texture_remove_queue[entry_index] = m_texture_remove_queue.back();
+				m_texture_remove_queue.pop_back();
+			}
+			else
+			{
+				++entry_index;
+			}
+		}
+	}
+
+	FullscreenCopyRootConstants Render::get_copy_root_constants(Vadon::Render::RHI::TextureHandle source_texture_handle) const
 	{
 		Vadon::Core::EngineCoreInterface& engine_core = m_core.get_engine_core();
-		Vadon::Model::ResourceSystem& resource_system = engine_core.get_system<Vadon::Model::ResourceSystem>();
+		Vadon::Render::RHI::RHISystem& rhi_system = engine_core.get_system<Vadon::Render::RHI::RHISystem>();
+		Vadon::Render::RHI::Device& rhi_device = rhi_system.get_device();
 
-		const ShaderResourceHandle shader_handle = resource_system.load_resource(shader_id);
-		ShaderResource* shader_resource = resource_system.get_resource<ShaderResource>(shader_handle);
-		if (shader_resource->pixel_shader.is_valid() == false)
-		{
-			// Nothing to do
-			return;
-		}
+		FullscreenCopyRootConstants constants = {};
+		constants.source_index = rhi_device.get_texture_heap_index(source_texture_handle, Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
+		constants.sampler_index = rhi_device.get_sampler_heap_index(m_fullscreen_copy_sampler);
 
-		// Unload previous shader
-		Vadon::Render::ShaderSystem& shader_system = engine_core.get_system<Vadon::Render::ShaderSystem>();
-		shader_system.remove_shader(shader_resource->pixel_shader);
-		shader_resource->pixel_shader.invalidate();
+		return constants;
 	}
 
 	Render::Render(VadonDemo::Core::Core& core)
@@ -410,7 +422,67 @@ namespace VadonDemo::Render
 
 	bool Render::initialize()
 	{
-		// TODO: anything?
+		Vadon::Core::EngineCoreInterface& engine_core = m_core.get_engine_core();
+		Vadon::Render::RHI::RHISystem& rhi_system = engine_core.get_system<Vadon::Render::RHI::RHISystem>();
+		Vadon::Render::RHI::Device& rhi_device = rhi_system.get_device();
+
+		const Vadon::Render::RHI::DeviceDescription device_desc = rhi_device.get_description();
+
+		// Fullscreen copy shader
+		{
+			Vadon::Render::RHI::ShaderStageDescription shader_stages[2] = {};
+			{
+				const Vadon::Render::EmbeddedShaderData vs_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderVS);
+				const size_t vs_index = vs_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
+				VADON_ASSERT(vs_index != size_t(-1), "Shader not compiled!");
+
+				shader_stages[0].stage = Vadon::Render::RHI::PipelineStageFlags::VERTEX_SHADER;
+				shader_stages[0].bytecode = std::span<const char>(vs_data.shader_data + vs_data.get_shader_data_offset(vs_index), vs_data.shader_data_sizes[vs_index]);
+			}
+
+			{
+				const Vadon::Render::EmbeddedShaderData ps_data = VADON_GET_EMBEDDED_SHADER_DATA(ShaderPS);
+				const size_t ps_index = ps_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
+				VADON_ASSERT(ps_index != size_t(-1), "Shader not compiled!");
+
+				shader_stages[1].stage = Vadon::Render::RHI::PipelineStageFlags::PIXEL_SHADER;
+				shader_stages[1].bytecode = std::span<const char>(ps_data.shader_data + ps_data.get_shader_data_offset(ps_index), ps_data.shader_data_sizes[ps_index]);
+			}
+
+			// FIXME: get RT info from config?
+			Vadon::Render::RHI::ShaderRenderTargetInfo shader_rts[] = {
+				{
+					.format = Vadon::Render::RHI::Format::RGBA8_UNORM,
+					.write_mask = Vadon::Render::RHI::BlendColorWriteMask::COLOR_RGBA
+				}
+			};
+
+			// First create default shader
+			Vadon::Render::RHI::GraphicsShaderDescription shader_desc = {};
+			shader_desc.stages = shader_stages;
+			shader_desc.output_merger.render_targets = shader_rts;
+
+			m_fullscreen_copy_shader = rhi_device.create_graphics_shader(shader_desc);
+			if (m_fullscreen_copy_shader.is_valid() == false)
+			{
+				return false;
+			}
+		}
+
+		// Copy sampler
+		{
+			Vadon::Render::RHI::SamplerDescription sampler_description = {};
+			sampler_description.filters.min = Vadon::Render::RHI::SamplerFilter::LINEAR;
+			sampler_description.filters.mag = Vadon::Render::RHI::SamplerFilter::LINEAR;
+			sampler_description.filters.mip = Vadon::Render::RHI::SamplerFilter::LINEAR;
+
+			sampler_description.address_modes.u = Vadon::Render::RHI::SamplerAddressMode::CLAMP_TO_EDGE;
+			sampler_description.address_modes.v = Vadon::Render::RHI::SamplerAddressMode::CLAMP_TO_EDGE;
+			sampler_description.address_modes.w = Vadon::Render::RHI::SamplerAddressMode::CLAMP_TO_EDGE;
+
+			m_fullscreen_copy_sampler = rhi_device.create_sampler(sampler_description);
+		}
+
 		return true;
 	}
 

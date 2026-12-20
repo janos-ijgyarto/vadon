@@ -98,9 +98,8 @@ namespace VadonDemo::UI
 			Vadon::Render::TextRenderData text_render_data = text_system.create_text_render_data(text_component->text, text_info);
 
 			Vadon::Render::Canvas::Sprite glyph_sprite;
-
-			item_command_buffer.set_material(m_text_sdf_material);
-			item_command_buffer.set_texture(Vadon::Render::Canvas::Texture{ .srv = text_render_data.font_texture_view });
+			glyph_sprite.texture = text_render_data.font_texture;
+			glyph_sprite.material = m_text_sdf_material;
 
 			for (Vadon::Render::TextGlyph& current_glyph : text_render_data.glyphs)
 			{

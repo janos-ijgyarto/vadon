@@ -44,8 +44,6 @@ namespace VadonApp::Core
 			: m_engine_core(engine_core)
 		{ }
 
-		void parse_command_line_argument(const char* argument_ptr);
-
 		Vadon::Core::EngineCoreInterface& m_engine_core;
 
 		// FIXME: implement a proper CLI parser!

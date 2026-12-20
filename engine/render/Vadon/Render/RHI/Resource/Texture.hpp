@@ -9,7 +9,8 @@ namespace Vadon::Render::RHI
 	{
 		TEXTURE_1D,
 		TEXTURE_2D,
-		TEXTURE_3D
+		TEXTURE_3D,
+		INVALID
 	};
 
 	enum class TextureUsage
@@ -36,6 +37,35 @@ namespace Vadon::Render::RHI
 	};
 
 	VADON_DECLARE_TYPED_POOL_HANDLE(Texture, TextureHandle);
+
+	struct TextureLayerData
+	{
+		uint32_t width;
+		uint32_t height;
+		uint32_t depth;
+		void* data;
+		uint32_t row_pitch;
+		uint32_t slice_pitch;
+
+		bool is_valid() const { return (data != nullptr); }
+	};
+
+	class TextureData
+	{
+	public:
+		virtual ~TextureData() {}
+
+		virtual uint32_t get_width() const = 0;
+		virtual uint32_t get_height() const = 0;
+		virtual uint32_t get_depth() const = 0;
+		virtual uint32_t get_mip_count() const = 0;
+		virtual uint32_t get_layer_count() const = 0;
+
+		virtual TextureType get_type() const = 0;
+		virtual Format get_format() const = 0;
+
+		virtual TextureLayerData get_layer_data(uint32_t mip_index = 0, uint32_t layer_index = 0) const = 0;
+	};
 }
 VADON_ENABLE_BITWISE_OPERATORS(Vadon::Render::RHI::TextureUsage);
 #endif

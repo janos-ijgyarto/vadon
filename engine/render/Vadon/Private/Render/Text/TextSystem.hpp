@@ -3,7 +3,6 @@
 #include <Vadon/Render/Text/TextSystem.hpp>
 #include <Vadon/Private/Render/Text/Font.hpp>
 
-#include <Vadon/Render/GraphicsAPI/Texture/Texture.hpp>
 #include <Vadon/Private/Render/Utilities/Vector.hpp>
 
 #include <Vadon/Utilities/Container/ObjectPool/Pool.hpp>
@@ -41,8 +40,7 @@ namespace Vadon::Private::Render
 			std::vector<FontGlyph> glyphs;
 			int32_t texture_dimension = 0;
 
-			Vadon::Render::TextureHandle texture_handle;
-			Vadon::Render::SRVHandle texture_srv;
+			Vadon::Render::RHI::TextureHandle texture_handle;
 
 			void create_font_atlas();
 			std::vector<size_t> calculate_line_wrap_offsets(std::string_view text, const TextRenderInfo& render_info) const;

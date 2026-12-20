@@ -66,7 +66,7 @@ namespace Vadon::Private::Render::Null
 		// TODO
 	}
 
-	void RenderTargetSystem::apply_viewport(const Vadon::Render::Viewport& /*viewport*/)
+	void RenderTargetSystem::apply_viewport(const Vadon::Render::LegacyViewport& /*viewport*/)
 	{
 		// TODO
 	}

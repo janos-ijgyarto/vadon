@@ -6,7 +6,7 @@
 #include <Vadon/Private/Render/GraphicsAPI/DirectX/Resource/Resource.hpp>
 namespace Vadon::Private::Render::DirectX
 {
-	using Viewport = Vadon::Render::Viewport;
+	using Viewport = Vadon::Render::LegacyViewport;
 
 	using RenderTargetViewType = Vadon::Render::RenderTargetViewType;
 

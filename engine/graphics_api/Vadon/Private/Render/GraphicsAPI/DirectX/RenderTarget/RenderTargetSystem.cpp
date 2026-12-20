@@ -402,7 +402,7 @@ namespace Vadon::Private::Render::DirectX
 		device_context->ClearDepthStencilView(depth_stencil_view.d3d_ds_view.Get(), clear_flags, clear.depth, clear.stencil);
 	}
 
-	void RenderTargetSystem::apply_viewport(const Vadon::Render::Viewport& viewport)
+	void RenderTargetSystem::apply_viewport(const Vadon::Render::LegacyViewport& viewport)
 	{
 		GraphicsAPI::DeviceContext* device_context = m_graphics_api.get_device_context();
 

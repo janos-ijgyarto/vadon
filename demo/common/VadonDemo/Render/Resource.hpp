@@ -1,8 +1,7 @@
 #ifndef VADONDEMO_RENDER_RESOURCE_HPP
 #define VADONDEMO_RENDER_RESOURCE_HPP
-#include <Vadon/Render/GraphicsAPI/Resource/SRV.hpp>
-#include <Vadon/Render/GraphicsAPI/Shader/Shader.hpp>
-#include <Vadon/Render/GraphicsAPI/Texture/Texture.hpp>
+#include <Vadon/Render/RHI/Resource/Shader.hpp>
+#include <Vadon/Render/RHI/Resource/Texture.hpp>
 #include <Vadon/Model/Resource/File.hpp>
 namespace Vadon::Foundation
 {
@@ -33,8 +32,7 @@ namespace VadonDemo::Render
 
 		Vadon::Model::FileResourceID texture_file;
 
-		Vadon::Render::TextureHandle texture;
-		Vadon::Render::SRVHandle texture_srv;
+		Vadon::Render::RHI::TextureHandle texture;
 
 		static void register_resource(::Vadon::Foundation::TypeMetadataRegistry& metadata_registry);
 	};
@@ -49,7 +47,7 @@ namespace VadonDemo::Render
 
 		Vadon::Model::FileResourceID shader_file;
 
-		Vadon::Render::ShaderHandle pixel_shader;
+		Vadon::Render::RHI::GraphicsShaderHandle shader;
 
 		static void register_resource(::Vadon::Foundation::TypeMetadataRegistry& metadata_registry);
 	};

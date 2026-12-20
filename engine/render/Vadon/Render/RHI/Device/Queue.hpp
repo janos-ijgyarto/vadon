@@ -16,7 +16,7 @@ namespace Vadon::Render::RHI
 	{
 		FenceHandle fence;
 		uint64_t value;
-		// TODO: stage bits (relevant on Vulkan!)
+		PipelineStageFlags stages;
 	};
 
 	struct QueueSubmitDescription

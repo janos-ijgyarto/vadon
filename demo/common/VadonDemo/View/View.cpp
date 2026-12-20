@@ -371,11 +371,13 @@ namespace VadonDemo::View
 
 		Vadon::Render::Canvas::CommandBuffer& command_buffer = canvas_system.get_batch_command_buffer(shape->batch);
 
+		Vadon::Render::Canvas::RenderState render_state = {};
+		render_state.alpha_blend = false;
+
 		if (color_has_transparency(shape->color) == true)
 		{
 			// Make sure batch sets render state for alpha blend
-			Vadon::Render::Canvas::RenderState alpha_blend_state = { .alpha_blend = true };
-			command_buffer.set_render_state(alpha_blend_state);
+			render_state.alpha_blend = true;
 		}
 
 		shape->batch_range.offset = static_cast<int32_t>(command_buffer.get_size());
@@ -394,6 +396,8 @@ namespace VadonDemo::View
 			triangle.points[2].position = Vadon::Math::Vector2{ -0.5f, -0.5f } * shape->radius;
 			triangle.points[2].color = shape->color;
 
+			triangle.render_state = render_state;
+
 			command_buffer.draw_triangle(triangle);
 			shape->batch_range.count = 1;
 		}
@@ -401,6 +405,8 @@ namespace VadonDemo::View
 		case ShapeType::RECTANGLE:
 		{
 			Vadon::Render::Canvas::Rectangle box_rectangle;
+			box_rectangle.render_state = render_state;
+
 			box_rectangle.color = shape->color;
 			box_rectangle.dimensions.size = Vadon::Math::Vector2{ 1.0f, 1.0f } * shape->radius;
 			box_rectangle.filled = true;
@@ -412,6 +418,8 @@ namespace VadonDemo::View
 		case ShapeType::DIAMOND:
 		{
 			Vadon::Render::Canvas::Triangle diamond_half_triangle;
+			diamond_half_triangle.render_state = render_state;
+
 			diamond_half_triangle.points[0].position = Vadon::Math::Vector2{ 0, 1.0f } * shape->radius;
 			diamond_half_triangle.points[1].position = Vadon::Math::Vector2{ 1.0f, 0 } * shape->radius;
 			diamond_half_triangle.points[2].position = Vadon::Math::Vector2{ -1.0f, 0 } * shape->radius;
@@ -434,6 +442,8 @@ namespace VadonDemo::View
 		case ShapeType::CIRCLE:
 		{
 			Vadon::Render::Canvas::Circle circle;
+			circle.render_state = render_state;
+
 			circle.position = { 0, 0 };
 			circle.radius = 0.5f * shape->radius;
 			circle.color = shape->color;
@@ -478,8 +488,8 @@ namespace VadonDemo::View
 		canvas_sprite.dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.uv_dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.color = Vadon::Math::Color_White;
+		canvas_sprite.texture = sprite_texture->texture;
 
-		command_buffer.set_texture(Vadon::Render::Canvas::Texture{ .srv = sprite_texture->texture_srv });
 		command_buffer.draw_sprite(canvas_sprite);
 	}
 
@@ -572,11 +582,12 @@ namespace VadonDemo::View
 		
 		const Vadon::Math::ColorRGBA custom_color = Vadon::Math::ColorRGBA::multiply_colors(shape->color, view_render_component->color);
 
+		Vadon::Render::Canvas::RenderState render_state = {};
+		render_state.alpha_blend = false;
+
 		if (color_has_transparency(custom_color) == true)
 		{
-			// Make sure item sets render state for alpha blend
-			Vadon::Render::Canvas::RenderState alpha_blend_state = { .alpha_blend = true };
-			command_buffer.set_render_state(alpha_blend_state);
+			render_state.alpha_blend = true;
 		}
 
 		switch (Vadon::Utilities::to_enum<ShapeType>(shape->type))
@@ -584,6 +595,8 @@ namespace VadonDemo::View
 		case ShapeType::TRIANGLE:
 		{
 			Vadon::Render::Canvas::Triangle triangle;
+			triangle.render_state = render_state;
+
 			triangle.points[0].position = Vadon::Math::Vector2{ 0, 0.5f } * shape->radius;
 			triangle.points[0].color = custom_color;
 
@@ -599,6 +612,8 @@ namespace VadonDemo::View
 		case ShapeType::RECTANGLE:
 		{
 			Vadon::Render::Canvas::Rectangle box_rectangle;
+			box_rectangle.render_state = render_state;
+
 			box_rectangle.color = custom_color;
 			box_rectangle.dimensions.size = Vadon::Math::Vector2{ 1.0f, 1.0f } *shape->radius;
 			box_rectangle.filled = true;
@@ -609,6 +624,8 @@ namespace VadonDemo::View
 		case ShapeType::DIAMOND:
 		{
 			Vadon::Render::Canvas::Triangle diamond_half_triangle;
+			diamond_half_triangle.render_state = render_state;
+
 			diamond_half_triangle.points[0].position = Vadon::Math::Vector2{ 0, 1.0f } *shape->radius;
 			diamond_half_triangle.points[1].position = Vadon::Math::Vector2{ 1.0f, 0 } *shape->radius;
 			diamond_half_triangle.points[2].position = Vadon::Math::Vector2{ -1.0f, 0 } *shape->radius;
@@ -630,6 +647,8 @@ namespace VadonDemo::View
 		case ShapeType::CIRCLE:
 		{
 			Vadon::Render::Canvas::Circle circle;
+			circle.render_state = render_state;
+
 			circle.position = { 0, 0 };
 			circle.radius = 0.5f * shape->radius;
 			circle.color = custom_color;
@@ -664,19 +683,22 @@ namespace VadonDemo::View
 
 		const Vadon::Math::ColorRGBA custom_color = Vadon::Math::ColorRGBA::multiply_colors(Vadon::Math::Color_White, view_render_component->color);
 
+		Vadon::Render::Canvas::RenderState render_state = {};
+		render_state.alpha_blend = false;
+
 		if (color_has_transparency(custom_color) == true)
 		{
-			// Make sure item sets render state for alpha blend
-			Vadon::Render::Canvas::RenderState alpha_blend_state = { .alpha_blend = true };
-			command_buffer.set_render_state(alpha_blend_state);
+			render_state.alpha_blend = true;
 		}
 
 		Vadon::Render::Canvas::Sprite canvas_sprite;
+		canvas_sprite.render_state = render_state;
+
 		canvas_sprite.dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.uv_dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.color = custom_color;
+		canvas_sprite.texture = sprite_texture->texture;
 
-		command_buffer.set_texture(Vadon::Render::Canvas::Texture{ .srv = sprite_texture->texture_srv });
 		command_buffer.draw_sprite(canvas_sprite);
 	}
 }

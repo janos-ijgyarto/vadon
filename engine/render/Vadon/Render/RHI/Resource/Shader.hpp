@@ -5,18 +5,19 @@
 #include <span>
 namespace Vadon::Render::RHI
 {
-	enum class ShaderStage
+	enum class PipelineStageFlags
 	{
 		ALL = 0,
 		NONE = 0x7FFFFFFF,
-		VERTEX_STAGE = 1 << 0,
-		PIXEL_STAGE = 1 << 1,
-		COMPUTE_STAGE = 1 << 2
+		VERTEX_SHADER = 1 << 0,
+		PIXEL_SHADER = 1 << 1,
+		RENDER_TARGET = 1 << 2,
+		COMPUTE_SHADER = 1 << 3
 	};
 
 	struct ShaderStageDescription
 	{
-		ShaderStage stage = ShaderStage::ALL;
+		PipelineStageFlags stage = PipelineStageFlags::ALL;
 		std::span<const char> bytecode;
 	};
 

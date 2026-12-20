@@ -18,6 +18,8 @@ namespace Vadon::Private::Render
 		bool is_graph_valid(FrameGraphHandle graph_handle) const override { return m_graph_pool.is_handle_valid(graph_handle); }
 
 		void add_graph_resource(FrameGraphHandle graph_handle, const FrameResource& resource) override;
+		void update_graph_buffer(FrameGraphHandle graph_handle, const FrameResourceID& resource_id, Vadon::Render::RHI::BufferHandle buffer) override;
+		void update_graph_texture(FrameGraphHandle graph_handle, const FrameResourceID& resource_id, Vadon::Render::RHI::TextureHandle texture) override;
 		FrameResource find_graph_resource(FrameGraphHandle graph_handle, const FrameResourceID& resource_id) const override;
 
 		void add_graph_render_pass(FrameGraphHandle graph_handle, const RenderPass& render_pass) override;

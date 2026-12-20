@@ -30,14 +30,18 @@ namespace Vadon::Private::Render::Canvas
 	{
 		struct alignas(16) CanvasRootConstants
 		{
-			Matrix4 view_projection = Matrix4(1.0f);
-			Matrix4 projection = Matrix4(1.0f); // Passing in projection without view for view-agnostic layers
 			uint32_t layer_buffer;
 			uint32_t material_buffer;
-			uint32_t sampler;
+			uint32_t default_sampler;
 			uint32_t primitive_buffer;
 			uint32_t primitive_base_offset;
 			uint32_t _padding[3];
+		};
+
+		struct alignas(16) ShaderCanvasCamera
+		{
+			Matrix4 view_projection = Matrix4(1.0f);
+			Matrix4 projection = Matrix4(1.0f); // Passing in projection without view for view-agnostic layers
 		};
 
 		struct alignas(16) ShaderCanvasLayer
@@ -422,33 +426,27 @@ namespace Vadon::Private::Render::Canvas
 		{
 			CanvasRootConstants root_constants = {};
 
-			constexpr Vector2 c_projection_near_far = { -100.0f, 100.0f };
-
-			const Vector2 bottom_left = -(context.camera.view_rectangle.size * 0.5f);
-			const Vector2 top_right = context.camera.view_rectangle.size * 0.5f;
-
-			root_constants.projection = Vadon::Render::create_directx_orthographic_projection_matrix(bottom_left.x, top_right.x, bottom_left.y, top_right.y, c_projection_near_far.x, c_projection_near_far.y, Vadon::Render::CoordinateSystem::RIGHT_HAND);
-			{
-				const Matrix4 view = {
-					context.camera.zoom, 0, 0, -context.camera.view_rectangle.position.x * context.camera.zoom,
-					0, context.camera.zoom, 0, -context.camera.view_rectangle.position.y * context.camera.zoom,
-					0, 0, 1, 0,
-					0, 0, 0, 1
-				};
-
-				root_constants.view_projection = view * root_constants.projection;
-			}
-
 			// FIXME: we are requesting the indices directly from the device
 			// Instead, we should use a system which maps this when the command buffer is being dispatched
 			// so we can keep using handles until the last possible moment
 			root_constants.layer_buffer = rhi_device.get_buffer_heap_index(m_shared_data.layers_cbuffer, Vadon::Render::RHI::BufferUsage::CONSTANT);
 			root_constants.material_buffer = rhi_device.get_buffer_heap_index(m_shared_data.materials_buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
-			root_constants.sampler = rhi_device.get_sampler_heap_index(m_default_sampler);
-			root_constants.primitive_buffer = rhi_device.get_buffer_heap_index(m_frame_data.streamed_data_offset.buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
-			root_constants.primitive_base_offset = static_cast<uint32_t>(m_frame_data.streamed_data_offset.offset);
+			root_constants.default_sampler = rhi_device.get_sampler_heap_index(m_default_sampler);
+			root_constants.primitive_buffer = rhi_device.get_buffer_heap_index(m_frame_data.streamed_primitives.buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
+			root_constants.primitive_base_offset = static_cast<uint32_t>(m_frame_data.streamed_primitives.offset);
 
 			root_constants_handle = command_buffer.allocate_data(&root_constants, sizeof(CanvasRootConstants));
+		}
+
+		// Set the view-projection cbuffer
+		{
+			Vadon::Render::RHI::SetRootBufferDescription view_buffer_desc = {};
+			view_buffer_desc.buffer = rhi_device.get_streamer_constant_buffer(m_streamer);
+			view_buffer_desc.root_index = 0;
+			view_buffer_desc.usage = Vadon::Render::RHI::BufferUsage::CONSTANT;
+			view_buffer_desc.offset = m_frame_data.streamed_camera_offset;
+
+			command_buffer.set_root_buffer(view_buffer_desc);
 		}
 
 		Vadon::Render::RHI::GraphicsShaderHandle shader_handle = m_default_shader;
@@ -457,8 +455,8 @@ namespace Vadon::Private::Render::Canvas
 		};
 
 		Vadon::Render::DrawIndexBuffer index_buffer;
-		index_buffer.buffer = m_frame_data.streamed_data_offset.buffer;
-		index_buffer.offset = m_frame_data.streamed_data_offset.offset + (m_frame_data.indices.size() * sizeof(uint32_t));
+		index_buffer.buffer = m_frame_data.streamed_primitives.buffer;
+		index_buffer.offset = m_frame_data.streamed_primitives.offset + (m_frame_data.indices.size() * sizeof(uint32_t));
 
 		uint32_t index_offset = 0;
 		for (const FrameData::PrimitiveBatch& current_batch : m_frame_data.primitive_batches)
@@ -492,6 +490,8 @@ namespace Vadon::Private::Render::Canvas
 		}
 
 		command_buffer.end_render_pass();
+
+		command_buffer.end_streamer_frame(m_streamer);
 	}
 
 	bool CanvasSystem::initialize()
@@ -512,7 +512,7 @@ namespace Vadon::Private::Render::Canvas
 					const size_t vs_index = vs_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
 					VADON_ASSERT(vs_index != size_t(-1), "Shader not compiled!");
 
-					shader_stages[0].stage = Vadon::Render::RHI::ShaderStage::VERTEX_STAGE;
+					shader_stages[0].stage = Vadon::Render::RHI::PipelineStageFlags::VERTEX_SHADER;
 					shader_stages[0].bytecode = std::span<const char>(vs_data.shader_data + vs_data.get_shader_data_offset(vs_index), vs_data.shader_data_sizes[vs_index]);
 				}
 
@@ -521,11 +521,12 @@ namespace Vadon::Private::Render::Canvas
 					const size_t ps_index = ps_data.get_shader_index(Vadon::Render::RHI::DeviceDescription::get_graphics_api_name(device_desc.graphics_api));
 					VADON_ASSERT(ps_index != size_t(-1), "Shader not compiled!");
 
-					shader_stages[1].stage = Vadon::Render::RHI::ShaderStage::PIXEL_STAGE;
+					shader_stages[1].stage = Vadon::Render::RHI::PipelineStageFlags::PIXEL_SHADER;
 					shader_stages[1].bytecode = std::span<const char>(ps_data.shader_data + ps_data.get_shader_data_offset(ps_index), ps_data.shader_data_sizes[ps_index]);
 				}
 			}
 
+			// FIXME: get RT info from config?
 			Vadon::Render::RHI::ShaderRenderTargetInfo shader_rts[] = {
 				{
 					.format = Vadon::Render::RHI::Format::RGBA8_UNORM,
@@ -557,12 +558,10 @@ namespace Vadon::Private::Render::Canvas
 			}
 		}
 
-		// TODO: set up buffers and streamer
-
 		{
 			Vadon::Render::RHI::StreamerDescription streamer_desc = {};
-			streamer_desc.constant_buffer_size = 0; // TODO: use the cbuffer?
-			streamer_desc.dynamic_buffer_description.usage = Vadon::Render::RHI::BufferUsage::INDEX | Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE;
+			streamer_desc.constant_buffer_size = static_cast<uint32_t>(Vadon::Utilities::align_up(sizeof(ShaderCanvasCamera), 256) * 4); // FIXME: get alignment requirement from device!
+			streamer_desc.dynamic_buffer_description.usage = Vadon::Render::RHI::BufferUsage::INDEX | Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE | Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS;
 			streamer_desc.queued_frames = 3;
 			streamer_desc.capacity = c_max_layer_data_count * sizeof(ShaderCanvasLayer) + 1024 + 1024;
 
@@ -581,7 +580,7 @@ namespace Vadon::Private::Render::Canvas
 
 		{
 			Vadon::Render::RHI::BufferDescription material_buffer_desc = {};
-			material_buffer_desc.usage = Vadon::Render::RHI::BufferUsage::STRUCTURED;
+			material_buffer_desc.usage = Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE | Vadon::Render::RHI::BufferUsage::STRUCTURED;
 			material_buffer_desc.size = 1024 * sizeof(ShaderCanvasMaterial);
 			material_buffer_desc.structure_byte_stride = sizeof(ShaderCanvasMaterial);
 
@@ -612,18 +611,18 @@ namespace Vadon::Private::Render::Canvas
 		{
 			constexpr Render::Vector4 c_placeholder_data{ 1.0f, 1.0f, 1.0f, 1.0f };
 
-			Vadon::Render::RHI::TextureSubresourceUploadDescription texture_subresource_uploads[1] = {};
-			Vadon::Render::RHI::TextureSubresourceUploadDescription& fallback_texture_subresource = texture_subresource_uploads[0];
+			Vadon::Render::RHI::TextureSubresourceUploadDescription fallback_texture_subresource = {};
+			fallback_texture_subresource.data = &c_placeholder_data;
+			fallback_texture_subresource.row_pitch = sizeof(Render::Vector4);
+			fallback_texture_subresource.slice_pitch = fallback_texture_subresource.row_pitch;
+			fallback_texture_subresource.slice_count = 1;
 
-			fallback_texture_subresource.slice_data = std::span<const char>(reinterpret_cast<const char*>(&c_placeholder_data), sizeof(Render::Vector4));
-
-			Vadon::Render::RHI::TextureUploadDescription texture_uploads[1] = {};
-			Vadon::Render::RHI::TextureUploadDescription& fallback_texture_upload = texture_uploads[0];
-			fallback_texture_upload.subresources = texture_subresource_uploads;
+			Vadon::Render::RHI::TextureUploadDescription fallback_texture_upload = {};
+			fallback_texture_upload.subresources = { &fallback_texture_subresource, 1 };
 			fallback_texture_upload.texture = m_fallback_texture;
 			fallback_texture_upload.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
 
-			rhi_device.upload_resource_data(rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0), std::span<Vadon::Render::RHI::BufferUploadDescription>(), texture_uploads);
+			rhi_device.upload_resource_data(rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0), {}, {&fallback_texture_upload, 1});
 		}
 
 		// Prepare sampler
@@ -684,10 +683,11 @@ namespace Vadon::Private::Render::Canvas
 
 		command_buffer.begin_copy_pass(pass_command);
 
-		const Vadon::Render::StreamerCopyBatch copy_batch = command_buffer.begin_copy_batch(m_streamer);
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+		const Vadon::Render::RHI::StreamerCopyBatch copy_batch = rhi_device.begin_streamer_copy_batch(m_streamer);
 
-		update_layers(command_buffer, copy_batch);
-		update_materials(command_buffer, copy_batch);
+		update_layers(copy_batch);
+		update_materials(copy_batch);
 
 		command_buffer.copy_streamed_data(m_streamer, copy_batch);
 
@@ -863,10 +863,10 @@ namespace Vadon::Private::Render::Canvas
 		}
 
 		// All frame data gathered, update buffers
-		buffer_frame_data();
+		buffer_frame_data(context);
 	}
 
-	void CanvasSystem::update_layers(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch)
+	void CanvasSystem::update_layers(Vadon::Render::RHI::StreamerCopyBatch copy_batch)
 	{
 		if (m_shared_data.dirty_layers.empty() == true)
 		{
@@ -874,30 +874,30 @@ namespace Vadon::Private::Render::Canvas
 			return;
 		}
 
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
 		ShaderCanvasLayer canvas_layer_data;
 		for (LayerHandle layer_handle : m_shared_data.dirty_layers)
 		{
 			const LayerData& dirty_layer = m_layer_pool.get(layer_handle);
 			canvas_layer_data.initialize(dirty_layer);
 
-			Vadon::Render::CommandDataHandle layer_data_handles[1] = {};
-			layer_data_handles[0] = command_buffer.allocate_data(&canvas_layer_data, sizeof(ShaderCanvasLayer));
+			Vadon::Render::RHI::DataBatch layer_data_batch = { &canvas_layer_data, sizeof(ShaderCanvasLayer) };
 
-			Vadon::Render::StreamBufferDataCommand stream_buffer_command = {};
-			stream_buffer_command.streamer = m_streamer;
-			stream_buffer_command.copy_batch = copy_batch;
-			stream_buffer_command.data_chunks = layer_data_handles;
-			stream_buffer_command.alignment = 256; // FIXME: get alignment requirement from device!
-			stream_buffer_command.destination_buffer = m_shared_data.layers_cbuffer;
-			stream_buffer_command.destination_offset = layer_handle.handle.index * sizeof(ShaderCanvasLayer);
+			Vadon::Render::RHI::StreamBufferDataDescription stream_buffer_desc = {};
+			stream_buffer_desc.batches = std::span<Vadon::Render::RHI::DataBatch>(&layer_data_batch, 1);
+			stream_buffer_desc.copy_batch = copy_batch;
+			stream_buffer_desc.alignment = 256; // FIXME: get alignment requirement from device!
+			stream_buffer_desc.destination_buffer = m_shared_data.layers_cbuffer;
+			stream_buffer_desc.destination_offset = layer_handle.handle.index * sizeof(ShaderCanvasLayer);
 
-			command_buffer.stream_buffer_data(stream_buffer_command);
+			rhi_device.stream_buffer_data(m_streamer, stream_buffer_desc);
 		}
 
 		m_shared_data.dirty_layers.clear();
 	}
 
-	void CanvasSystem::update_materials(Vadon::Render::CommandBuffer& command_buffer, Vadon::Render::StreamerCopyBatch copy_batch)
+	void CanvasSystem::update_materials(Vadon::Render::RHI::StreamerCopyBatch copy_batch)
 	{
 		if (m_shared_data.dirty_materials.empty() == true)
 		{
@@ -905,36 +905,58 @@ namespace Vadon::Private::Render::Canvas
 			return;
 		}
 
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
 		ShaderCanvasMaterial canvas_material;
 		for (MaterialHandle material_handle : m_shared_data.dirty_materials)
 		{
 			const MaterialData& dirty_material = m_material_pool.get(material_handle);
 			canvas_material.initialize(dirty_material);
 
-			Vadon::Render::CommandDataHandle material_data_handles[1] = {};
-			material_data_handles[0] = command_buffer.allocate_data(&canvas_material, sizeof(ShaderCanvasMaterial));
+			Vadon::Render::RHI::DataBatch material_data_batch = { &canvas_material, sizeof(ShaderCanvasMaterial) };
 
-			Vadon::Render::StreamBufferDataCommand stream_buffer_command = {};
-			stream_buffer_command.streamer = m_streamer;
-			stream_buffer_command.copy_batch = copy_batch;
-			stream_buffer_command.data_chunks = material_data_handles;
-			stream_buffer_command.alignment = 16; // TODO: compute alignment from data type?
-			stream_buffer_command.destination_buffer = m_shared_data.materials_buffer;
-			stream_buffer_command.destination_offset = material_handle.handle.index * sizeof(ShaderCanvasMaterial);
+			Vadon::Render::RHI::StreamBufferDataDescription stream_buffer_desc = {};
+			stream_buffer_desc.batches = std::span<Vadon::Render::RHI::DataBatch>(&material_data_batch, 1);
+			stream_buffer_desc.copy_batch = copy_batch;
+			stream_buffer_desc.alignment = 16; // TODO: compute alignment from data type?
+			stream_buffer_desc.destination_buffer = m_shared_data.materials_buffer;
+			stream_buffer_desc.destination_offset = material_handle.handle.index * sizeof(ShaderCanvasMaterial);
 
-			command_buffer.stream_buffer_data(stream_buffer_command);
+			rhi_device.stream_buffer_data(m_streamer, stream_buffer_desc);
 		}
 
 		m_shared_data.dirty_materials.clear();
 	}
 
-	void CanvasSystem::buffer_frame_data()
+	void CanvasSystem::buffer_frame_data(const RenderContext& context)
 	{
 		// FIXME: we are accessing the streamer directly here!
 		// Need to find a way to delegate streaming to the command buffer, then
 		// resolve the buffer references when the draw command is dispatched (e.g create an "alias" buffer object)
-		Vadon::Render::RHI::DataBatch primitive_data_batches[2] = {};
+		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+		{
+			ShaderCanvasCamera camera = {};
+			constexpr Vector2 c_projection_near_far = { -100.0f, 100.0f };
 
+			const Vector2 bottom_left = -(context.camera.view_rectangle.size * 0.5f);
+			const Vector2 top_right = context.camera.view_rectangle.size * 0.5f;
+
+			camera.projection = Vadon::Render::create_directx_orthographic_projection_matrix(bottom_left.x, top_right.x, bottom_left.y, top_right.y, c_projection_near_far.x, c_projection_near_far.y, Vadon::Render::CoordinateSystem::RIGHT_HAND);
+			{
+				const Matrix4 view = {
+					context.camera.zoom, 0, 0, -context.camera.view_rectangle.position.x * context.camera.zoom,
+					0, context.camera.zoom, 0, -context.camera.view_rectangle.position.y * context.camera.zoom,
+					0, 0, 1, 0,
+					0, 0, 0, 1
+				};
+
+				camera.view_projection = view * camera.projection;
+			}
+
+			m_frame_data.streamed_camera_offset = rhi_device.stream_constant_data(m_streamer, &camera, static_cast<uint32_t>(sizeof(ShaderCanvasCamera)));
+		}
+
+		Vadon::Render::RHI::DataBatch primitive_data_batches[2] = {};
 		primitive_data_batches[0] = Vadon::Render::RHI::DataBatch{ m_frame_data.primitive_data.data(), m_frame_data.primitive_data.size() };
 		primitive_data_batches[1] = Vadon::Render::RHI::DataBatch{ m_frame_data.indices.data(), m_frame_data.indices.size() * sizeof(uint32_t) };
 
@@ -942,8 +964,7 @@ namespace Vadon::Private::Render::Canvas
 		stream_buffer_command.batches = primitive_data_batches;
 		stream_buffer_command.alignment = 4;
 
-		Vadon::Render::RHI::Device& rhi_device = m_engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
-		m_frame_data.streamed_data_offset = rhi_device.stream_buffer_data(m_streamer, stream_buffer_command);
+		m_frame_data.streamed_primitives = rhi_device.stream_buffer_data(m_streamer, stream_buffer_command);
 	}
 
 	void CanvasSystem::set_item_layer_dirty(const ItemData& item)

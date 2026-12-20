@@ -3,7 +3,7 @@
 #include <VadonDemo/Render/Component.hpp>
 #include <Vadon/ECS/Entity/Entity.hpp>
 #include <Vadon/Render/Frame/Graph.hpp>
-#include <Vadon/Render/GraphicsAPI/RenderTarget/Window.hpp>
+#include <Vadon/Render/RHI/Device/Window.hpp>
 namespace Vadon::Render::Canvas
 {
 	struct RenderContext;
@@ -14,14 +14,6 @@ namespace VadonDemo::Core
 }
 namespace VadonDemo::Render
 {
-	struct Shader
-	{
-		Vadon::Render::ShaderHandle vertex_shader;
-		Vadon::Render::ShaderHandle pixel_shader;
-
-		Vadon::Render::VertexLayoutHandle vertex_layout;
-	};
-
 	class RenderSystem
 	{
 	public:
@@ -39,8 +31,7 @@ namespace VadonDemo::Render
 		bool initialize();
 		bool init_frame_graph();
 
-		bool init_viewport();
-		void update_viewport(const Vadon::Math::Vector2i& window_size);
+		void update_view_rect(const Vadon::Math::Vector2i& window_size);
 
 		void init_entity(Vadon::ECS::EntityHandle entity);
 
@@ -48,20 +39,31 @@ namespace VadonDemo::Render
 		void process_platform_events();
 		void remove_entity(Vadon::ECS::EntityHandle entity);
 
+		struct RHIFrame
+		{
+			Vadon::Render::RHI::CommandAllocatorHandle command_allocator;
+			Vadon::Render::RHI::CommandListHandle command_list;
+		};
+
+		struct RHIFrameData
+		{
+			std::array<RHIFrame, 3> frames;
+			uint64_t frame_counter = 0;
+			Vadon::Render::RHI::FenceHandle frame_fence;
+
+			size_t get_queued_frame_count() const { return frames.size(); }
+		};
+
 		Core::GameCore& m_game_core;
 		Vadon::Render::FrameGraphHandle m_frame_graph;
 
-		Vadon::Render::WindowHandle m_render_window;
-		
-		float m_aspect_ratio;
-		Vadon::Render::TextureHandle m_game_rt_texture;
-		Vadon::Render::SRVHandle m_game_rt_srv;
-		Vadon::Render::RTVHandle m_game_rtv;
-		Vadon::Render::Viewport m_game_viewport;
+		RHIFrameData m_frame_data;
 
-		Vadon::Render::ShaderHandle m_copy_vshader;
-		Vadon::Render::ShaderHandle m_copy_pshader;
-		Vadon::Render::TextureSamplerHandle m_copy_sampler;
+		Vadon::Render::RHI::TextureHandle m_main_render_target;
+		Vadon::Render::RHI::WindowHandle m_render_window;
+		Vadon::Render::RHI::WindowTexture m_window_texture;
+		
+		Vadon::Math::Rectangle m_game_view_rect; // NOTE: this is the scaled final view rect that the player sees w.r.t the window
 
 		CanvasContextHandle m_canvas_context;
 

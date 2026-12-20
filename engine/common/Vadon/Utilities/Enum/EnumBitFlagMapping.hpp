@@ -26,7 +26,8 @@ namespace Vadon::Utilities
 			for (size_t index = 0; index < Size; ++index)
 			{
 				const Pair& current_pair = data[index];
-				if (static_cast<FirstEnumUnderlying>(current_pair.first) & input_underlying)
+				const FirstEnumUnderlying current_first_underlying = static_cast<FirstEnumUnderlying>(current_pair.first);
+				if ((current_first_underlying & input_underlying) == current_first_underlying)
 				{
 					output_underlying |= static_cast<SecondEnumUnderlying>(current_pair.second);
 				}
@@ -45,7 +46,8 @@ namespace Vadon::Utilities
 			for (size_t index = 0; index < Size; ++index)
 			{
 				const Pair& current_pair = data[index];
-				if (static_cast<SecondEnumUnderlying>(current_pair.second) & input_underlying)
+				const SecondEnumUnderlying current_second_underlying = static_cast<SecondEnumUnderlying>(current_pair.second);
+				if ((current_second_underlying & input_underlying) == current_second_underlying)
 				{
 					output_underlying |= static_cast<FirstEnumUnderlying>(current_pair.first);
 				}

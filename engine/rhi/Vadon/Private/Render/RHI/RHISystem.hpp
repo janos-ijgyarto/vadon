@@ -14,6 +14,8 @@ namespace Vadon::Private::Render::RHI
 	public:
 		using Implementation = std::unique_ptr<RHISystemBase>;
 
+		Vadon::Render::RHI::TextureData* load_dds_texture(const void* data, size_t size) const override;
+
 		virtual bool initialize() = 0;
 		virtual void shutdown() = 0;
 

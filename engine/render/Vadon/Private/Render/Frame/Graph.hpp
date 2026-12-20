@@ -38,6 +38,11 @@ namespace Vadon::Private::Render
 			return nullptr;
 		}
 
+		Vadon::Render::FrameResource* find_resource(const FrameResourceID& resource_uuid)
+		{
+			return const_cast<Vadon::Render::FrameResource*>(std::as_const(*this).find_resource(resource_uuid));
+		}
+
 		friend class FrameSystem;
 	};
 

@@ -3,7 +3,7 @@
 #include <VadonDemo/Render/Component.hpp>
 #include <Vadon/ECS/Entity/Entity.hpp>
 #include <Vadon/Render/Frame/Graph.hpp>
-#include <Vadon/Render/GraphicsAPI/RenderTarget/Window.hpp>
+#include <Vadon/Render/RHI/Device/Window.hpp>
 #include <unordered_map>
 namespace VadonDemo::Core
 {
@@ -55,12 +55,29 @@ namespace VadonDemo::Render
 		
 		Vadon::Render::FrameGraphHandle m_frame_graph;
 
+		struct RHIFrame
+		{
+			Vadon::Render::RHI::CommandAllocatorHandle command_allocator;
+			Vadon::Render::RHI::CommandListHandle command_list;
+		};
+
+		struct RHIFrameData
+		{
+			std::array<RHIFrame, 3> frames;
+			uint64_t frame_counter = 0;
+			Vadon::Render::RHI::FenceHandle frame_fence;
+
+			size_t get_queued_frame_count() const { return frames.size(); }
+		};
+
 		// TODO: more flexible system to allow multiple windows, etc.
-		Vadon::Render::WindowHandle m_render_window;
+		Vadon::Render::RHI::TextureHandle m_main_render_target;
+		Vadon::Render::RHI::WindowHandle m_render_window;
+		Vadon::Render::RHI::WindowTexture m_window_texture;
+
+		RHIFrameData m_frame_data;
 		
 		std::unordered_map<const VadonEditor::Model::Scene*, CanvasContextHandle> m_scene_canvas_contexts;
-
-		std::unordered_map<std::string, TextureResource> m_textures;
 
 		Vadon::Render::Canvas::LayerHandle m_editor_layer;
 		Vadon::Render::Canvas::ItemHandle m_editor_item;
