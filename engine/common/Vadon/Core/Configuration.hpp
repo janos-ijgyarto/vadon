@@ -1,6 +1,7 @@
 #ifndef VADON_CORE_CONFIGURATION_HPP
 #define VADON_CORE_CONFIGURATION_HPP
 #include <Vadon/Utilities/Enum/EnumClassBitFlag.hpp>
+#include <string>
 namespace Vadon::Core
 {
 	enum class RenderConfigurationFlags
@@ -13,6 +14,7 @@ namespace Vadon::Core
 	struct RenderConfiguration
 	{
 		RenderConfigurationFlags flags = RenderConfigurationFlags::NONE;
+		std::string plugin_base_path;
 		// TODO: other settings?
 	};
 

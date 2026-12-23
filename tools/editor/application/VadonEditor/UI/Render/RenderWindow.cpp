@@ -1,4 +1,4 @@
-#include <VadonEditor/UI/Render/RenderWidget.hpp>
+#include <VadonEditor/UI/Render/RenderWindow.hpp>
 
 #include <VadonEditor/Core/Application.hpp>
 
@@ -169,26 +169,28 @@ namespace
 
 namespace VadonEditor::UI
 {
-	RenderWidget::RenderWidget(QWidget* parent)
-		: QWidget(parent)
+	RenderWindow::RenderWindow(QWindow* parent)
+		: QWindow(parent)
+		, m_shutdown(false)
 	{
-		setFocusPolicy(Qt::FocusPolicy::ClickFocus);
+		setCursor(Qt::CursorShape::ArrowCursor);
+		setSurfaceType(QSurface::SurfaceType::Direct3DSurface);
 	}
 
-	RenderWidget::~RenderWidget()
+	RenderWindow::~RenderWindow()
 	{
 
 	}
 
-	void RenderWidget::showEvent(QShowEvent* showEvent)
+	void RenderWindow::showEvent(QShowEvent* showEvent)
 	{
 		// TODO: anything?
-		QWidget::showEvent(showEvent);
+		QWindow::showEvent(showEvent);
 	}
 
-	void RenderWidget::resizeEvent(QResizeEvent* resizeEvent)
+	void RenderWindow::resizeEvent(QResizeEvent* resizeEvent)
 	{
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -199,8 +201,8 @@ namespace VadonEditor::UI
 			window_event.type = ::Vadon::Foundation::PlatformWindowEventType::RESIZED;
 			window_event.window_id = m_client_info.client_id;
 
-			window_event.data1 = resizeEvent->size().width();
-			window_event.data2 = resizeEvent->size().height();
+			window_event.data1 = static_cast<int>(std::roundf(resizeEvent->size().width() * devicePixelRatio()));
+			window_event.data2 = static_cast<int>(std::roundf(resizeEvent->size().height() * devicePixelRatio()));
 
 			VadonEditor::Network::MessageSerializer message_serializer;
 			message_serializer.write_message(::Vadon::Foundation::EditorMessageCategory::PLATFORM, platform_event_header);
@@ -209,16 +211,10 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::resizeEvent(resizeEvent);
+		QWindow::resizeEvent(resizeEvent);
 	}
 
-	void RenderWidget::paintEvent(QPaintEvent* paintEvent)
-	{
-		// TODO: anything?
-		QWidget::paintEvent(paintEvent);
-	}
-
-	void RenderWidget::keyPressEvent(QKeyEvent* event)
+	void RenderWindow::keyPressEvent(QKeyEvent* event)
 	{
 		if (event->isAutoRepeat() == true)
 		{
@@ -226,7 +222,7 @@ namespace VadonEditor::UI
 			return;
 		}
 
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -250,10 +246,10 @@ namespace VadonEditor::UI
 			return;
 		}
 
-		QWidget::keyPressEvent(event);
+		QWindow::keyPressEvent(event);
 	}
 
-	void RenderWidget::keyReleaseEvent(QKeyEvent* event)
+	void RenderWindow::keyReleaseEvent(QKeyEvent* event)
 	{
 		if (event->isAutoRepeat() == true)
 		{
@@ -261,7 +257,7 @@ namespace VadonEditor::UI
 			return;
 		}
 
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -285,12 +281,12 @@ namespace VadonEditor::UI
 			return;
 		}
 
-		QWidget::keyReleaseEvent(event);
+		QWindow::keyReleaseEvent(event);
 	}
 
-	void RenderWidget::mousePressEvent(QMouseEvent* event)
+	void RenderWindow::mousePressEvent(QMouseEvent* event)
 	{
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -309,12 +305,12 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::mousePressEvent(event);
+		QWindow::mousePressEvent(event);
 	}
 
-	void RenderWidget::mouseReleaseEvent(QMouseEvent* event)
+	void RenderWindow::mouseReleaseEvent(QMouseEvent* event)
 	{
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -333,12 +329,12 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::mouseReleaseEvent(event);
+		QWindow::mouseReleaseEvent(event);
 	}
 
-	void RenderWidget::mouseDoubleClickEvent(QMouseEvent* event)
+	void RenderWindow::mouseDoubleClickEvent(QMouseEvent* event)
 	{
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -357,12 +353,12 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::mouseReleaseEvent(event);
+		QWindow::mouseReleaseEvent(event);
 	}
 
-	void RenderWidget::mouseMoveEvent(QMouseEvent* event)
+	void RenderWindow::mouseMoveEvent(QMouseEvent* event)
 	{
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -370,8 +366,8 @@ namespace VadonEditor::UI
 			platform_event_header.event_type = ::Vadon::Foundation::PlatformEventType::MOUSE_MOTION;
 
 			::Vadon::Foundation::PlatformMouseMotionEvent mouse_motion_event;
-			mouse_motion_event.position_x = event->pos().x();
-			mouse_motion_event.position_y = event->pos().y();
+			mouse_motion_event.position_x = static_cast<int>(std::roundf(event->pos().x() * devicePixelRatio()));
+			mouse_motion_event.position_y = static_cast<int>(std::roundf(event->pos().y() * devicePixelRatio()));
 
 			// If we just regained focus, no relative motion on the first move event
 			if (m_mouse_focus_regained == false)
@@ -391,12 +387,12 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::mouseMoveEvent(event);
+		QWindow::mouseMoveEvent(event);
 	}
 
-	void RenderWidget::wheelEvent(QWheelEvent* event)
+	void RenderWindow::wheelEvent(QWheelEvent* event)
 	{
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -437,16 +433,14 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::wheelEvent(event);
+		QWindow::wheelEvent(event);
 	}
 
-	void RenderWidget::focusInEvent(QFocusEvent* event)
+	void RenderWindow::focusInEvent(QFocusEvent* event)
 	{
-		// Also track mouse when focus is gained
-		setMouseTracking(true);
 		m_mouse_focus_regained = true;
 
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -464,15 +458,12 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::focusInEvent(event);
+		QWindow::focusInEvent(event);
 	}
 
-	void RenderWidget::focusOutEvent(QFocusEvent* event)
+	void RenderWindow::focusOutEvent(QFocusEvent* event)
 	{
-		// Stop tracking mouse when focus is lost
-		setMouseTracking(false);
-
-		if (m_client_info.is_valid() == true)
+		if (is_valid() == true)
 		{
 			using PlatformEventHeader = ::Vadon::Foundation::EditorPlatformEventHeader;
 			PlatformEventHeader platform_event_header;
@@ -490,6 +481,6 @@ namespace VadonEditor::UI
 			m_client_info.application->get_network_system().send_message(message_serializer);
 		}
 
-		QWidget::focusOutEvent(event);
+		QWindow::focusOutEvent(event);
 	}
 }

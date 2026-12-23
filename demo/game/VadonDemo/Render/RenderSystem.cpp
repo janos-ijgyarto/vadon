@@ -283,7 +283,7 @@ namespace VadonDemo::Render
 					const Vadon::Math::Vector2 window_dims = Vadon::Math::Vector2{ window_desc.width, window_desc.height };
 
 					const Vadon::Math::Vector2 window_main_rt_scale = window_dims / main_rt_dims;
-					const float viewport_scale = std::max(1.0f, std::min(window_main_rt_scale.x, window_main_rt_scale.y));
+					const float viewport_scale = std::min(window_main_rt_scale.x, window_main_rt_scale.y);
 
 					Vadon::Render::Viewport viewport;
 					viewport.rectangle.size = main_rt_dims * viewport_scale;
@@ -362,7 +362,7 @@ namespace VadonDemo::Render
 		const Vadon::Math::Vector2 viewport_dims = Vadon::Math::Vector2{ global_config.viewport_size };
 
 		const Vadon::Math::Vector2 window_viewport_scale = clamped_window_size / viewport_dims;
-		const float viewport_scale = std::max(1.0f, std::min(window_viewport_scale.x, window_viewport_scale.y));
+		const float viewport_scale = std::min(window_viewport_scale.x, window_viewport_scale.y);
 
 		m_game_view_rect.size = viewport_dims * viewport_scale;
 		m_game_view_rect.position = (clamped_window_size - m_game_view_rect.size) * 0.5f;

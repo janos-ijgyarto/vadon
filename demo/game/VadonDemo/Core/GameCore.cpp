@@ -408,6 +408,12 @@ namespace VadonDemo::Core
 
 			// TODO: use command line to set up configs!
 			Vadon::Core::CoreConfiguration engine_config;
+			
+			{
+				std::filesystem::path exe_path = m_engine_core->get_system<Vadon::Core::FileSystem>().get_executable_path();
+				engine_config.common_config.render_config.plugin_base_path = exe_path.parent_path().string();
+			}
+
 			if (m_engine_core->initialize(engine_config) == false)
 			{
 				Vadon::Core::Logger::log_error("Failed to initialize engine core!\n");

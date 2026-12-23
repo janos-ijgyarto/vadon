@@ -84,6 +84,8 @@ namespace VadonDemo::Core
     {
         // TODO: use command line to set up configs!
         Vadon::Core::CoreConfiguration engine_config;
+        engine_config.common_config.render_config.plugin_base_path = get_simulator().get_toolchain_configuration().plugin_path;
+
         if (m_engine_core->initialize(engine_config) == false)
         {
             // TODO: error!

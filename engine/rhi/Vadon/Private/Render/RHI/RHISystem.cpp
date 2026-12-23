@@ -17,7 +17,6 @@
 
 #include <Vadon/Core/Environment.hpp>
 #include <Vadon/Core/Configuration.hpp>
-#include <Vadon/Core/File/FileSystem.hpp>
 
 #include <Vadon/Utilities/Container/Map/ConstexprMap.hpp>
 
@@ -242,7 +241,8 @@ namespace Vadon::Private::Render::RHI
 	RHISystemBase::Implementation RHISystemBase::get_rhi(Vadon::Core::EngineCoreInterface& core)
 	{
 #ifdef VADON_RHI_NRI
-		if (Vadon::Utilities::to_bool(core.get_config().render_config.flags & Vadon::Core::RenderConfigurationFlags::DISABLE_RENDERING) == true)
+		const Vadon::Core::CommonConfiguration& engine_config = core.get_config();
+		if (Vadon::Utilities::to_bool(engine_config.render_config.flags & Vadon::Core::RenderConfigurationFlags::DISABLE_RENDERING) == true)
 		{
 			return get_null_rhi(core);
 		}
@@ -254,8 +254,7 @@ namespace Vadon::Private::Render::RHI
 		device_description.enable_validation = true;
 		device_description.enable_backend_validation = true;
 #endif
-		const std::filesystem::path exe_path = core.get_system<Vadon::Core::FileSystem>().get_executable_path();
-		device_description.agility_sdk_path = (exe_path.parent_path() / "AgilitySDK").string();
+		device_description.agility_sdk_path = std::filesystem::weakly_canonical(std::filesystem::path(engine_config.render_config.plugin_base_path) / "AgilitySDK").string();
 
 		return std::make_unique<NRI::RHISystem>(core, device_description);
 #else

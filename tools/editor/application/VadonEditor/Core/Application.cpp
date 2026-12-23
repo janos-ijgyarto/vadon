@@ -29,6 +29,8 @@
 // TODO: make this always available in debug builds, activated via command line argument!
 //#define VADON_EDITOR_ENABLE_DEBUGBREAK_ON_INIT
 #if defined(VADON_EDITOR_ENABLE_DEBUGBREAK_ON_INIT)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <Windows.h>
 #include <QThread>
 #endif
