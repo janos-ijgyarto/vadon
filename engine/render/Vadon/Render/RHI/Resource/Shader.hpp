@@ -23,8 +23,8 @@ namespace Vadon::Render::RHI
 
 	enum class RasterizerFillMode : uint8_t
 	{
-		WIREFRAME,
-		SOLID
+		SOLID,
+		WIREFRAME
 	};
 
 	enum class RasterizerCullMode : uint8_t
@@ -44,10 +44,10 @@ namespace Vadon::Render::RHI
 	struct ShaderRasterizerInfo
 	{
 		DepthBiasDescription depth_bias;
-		RasterizerFillMode fill_mode;
-		RasterizerCullMode cull_mode;
-		bool front_counter_clockwise;
-		bool depth_clamp;
+		RasterizerFillMode fill_mode = RasterizerFillMode::SOLID;
+		RasterizerCullMode cull_mode = RasterizerCullMode::NONE;
+		bool front_counter_clockwise = false;
+		bool depth_clamp = false;
 		// TODO: additional params
 	};
 
@@ -179,6 +179,19 @@ namespace Vadon::Render::RHI
 		SET
 	};
 
+	// TODO: other topologies!
+	enum class Topology
+	{
+		POINT_LIST,
+		LINE_LIST,
+		TRIANGLE_LIST
+	};
+
+	struct ShaderInputAssemblyInfo
+	{
+		Topology topology = Topology::POINT_LIST;
+	};
+
 	struct ShaderOutputMergerInfo
 	{
 		std::span<ShaderRenderTargetInfo> render_targets;
@@ -190,6 +203,7 @@ namespace Vadon::Render::RHI
 		
 	struct GraphicsShaderDescription
 	{
+		ShaderInputAssemblyInfo input_assembly;
 		ShaderRasterizerInfo rasterizer;
 		ShaderOutputMergerInfo output_merger;
 		std::span<ShaderStageDescription> stages;

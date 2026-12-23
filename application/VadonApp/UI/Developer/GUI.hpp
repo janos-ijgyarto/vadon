@@ -70,7 +70,6 @@ namespace VadonApp::UI::Developer
 	struct GUIRenderContext
 	{
 		// TODO: scissor/etc?
-		Vadon::Render::Viewport viewport;
 		Vadon::Render::RHI::TextureHandle target;
 	};
 

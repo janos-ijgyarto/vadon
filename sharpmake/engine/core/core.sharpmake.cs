@@ -10,6 +10,8 @@ namespace Vadon.Engine
         {
             Name = "Core";
             SourceRootPath = $"{EnginePath}/core";
+
+            ThirdParty.whereami.AddToProject(this);
         }
 
         public override void ConfigureAll(Configuration conf, Target target)
@@ -20,8 +22,9 @@ namespace Vadon.Engine
 
             conf.Defines.Add("VADONCORE_EXPORTS");
             
-            conf.AddPublicDependency<GraphicsAPI>(target);
             conf.AddPublicDependency<RHI>(target);
+
+            ThirdParty.whereami.AddToConfig(conf);
         }
     }
 }

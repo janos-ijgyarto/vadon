@@ -396,7 +396,8 @@ namespace Vadon::Private::Render::Canvas
 			std::array<Vadon::Render::RHI::Viewport, 8> canvas_viewports = {};
 			std::array<Vadon::Render::RHI::ScissorRectangle, 8> canvas_scissors = {};
 
-			const Vadon::Render::RHI::ScissorRectangle max_scissor = { .position = {0, 0}, .size{std::numeric_limits<int>::max(), std::numeric_limits<int>::max()} };
+			// FIXME: add this as constant to RHI API!
+			const Vadon::Render::RHI::ScissorRectangle max_scissor = { .position = {0, 0}, .size{ 32767, 32767 } };
 			for (size_t viewport_index = 0; viewport_index < context.viewports.size(); ++viewport_index)
 			{
 				canvas_targets[viewport_index] = context.viewports[viewport_index].target;
@@ -456,7 +457,8 @@ namespace Vadon::Private::Render::Canvas
 
 		Vadon::Render::DrawIndexBuffer index_buffer;
 		index_buffer.buffer = m_frame_data.streamed_primitives.buffer;
-		index_buffer.offset = m_frame_data.streamed_primitives.offset + (m_frame_data.indices.size() * sizeof(uint32_t));
+		index_buffer.offset = m_frame_data.streamed_primitives.offset + m_frame_data.primitive_data.size();
+		index_buffer.type = Vadon::Render::RHI::IndexType::UINT32;
 
 		uint32_t index_offset = 0;
 		for (const FrameData::PrimitiveBatch& current_batch : m_frame_data.primitive_batches)
@@ -537,7 +539,9 @@ namespace Vadon::Private::Render::Canvas
 			// First create default shader
 			Vadon::Render::RHI::GraphicsShaderDescription shader_desc = {};
 			shader_desc.stages = shader_stages;
+			shader_desc.input_assembly.topology = Vadon::Render::RHI::Topology::TRIANGLE_LIST;
 			shader_desc.output_merger.render_targets = shader_rts;
+			shader_desc.rasterizer.fill_mode = Vadon::Render::RHI::RasterizerFillMode::SOLID;
 
 			m_default_shader = rhi_device.create_graphics_shader(shader_desc);
 			if (m_default_shader.is_valid() == false)
@@ -563,7 +567,6 @@ namespace Vadon::Private::Render::Canvas
 			streamer_desc.constant_buffer_size = static_cast<uint32_t>(Vadon::Utilities::align_up(sizeof(ShaderCanvasCamera), 256) * 4); // FIXME: get alignment requirement from device!
 			streamer_desc.dynamic_buffer_description.usage = Vadon::Render::RHI::BufferUsage::INDEX | Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE | Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS;
 			streamer_desc.queued_frames = 3;
-			streamer_desc.capacity = c_max_layer_data_count * sizeof(ShaderCanvasLayer) + 1024 + 1024;
 
 			m_streamer = rhi_device.create_streamer(streamer_desc);
 		}
@@ -726,9 +729,18 @@ namespace Vadon::Private::Render::Canvas
 				// Fixup info, apply transform
 				for (size_t vertex = 0; vertex < 3; ++vertex)
 				{
-					Vector2& vertex_position = dst_triangle->points[vertex].position;
-					vertex_position = (Vadon::Math::Vector::rotate(vertex_position, transform.rotation) * transform.scale) + transform.position;
+					const Vadon::Render::Canvas::TriangleVertex& src_vertex = src_triangle.points[vertex];
+					PrimitiveVertex& dst_vertex = dst_triangle->points[vertex];
+
+					dst_vertex.position = (Vadon::Math::Vector::rotate(src_vertex.position, transform.rotation) * transform.scale) + transform.position;
+					dst_vertex.uv = src_vertex.uv;
 				}
+
+				dst_triangle->color = Vadon::Math::Vector3u{
+					src_triangle.points[0].color.value,
+					src_triangle.points[1].color.value,
+					src_triangle.points[2].color.value,
+				};
 
 				data_it += sizeof(Vadon::Render::Canvas::Triangle);
 			}
@@ -747,9 +759,11 @@ namespace Vadon::Private::Render::Canvas
 				const PrimitiveHeader header = get_primitive_header(item_data, rectangle_type, src_rectangle.material, texture_indices);
 
 				RectanglePrimitiveData* dst_rectangle = canvas_system.m_frame_data.allocate_primitive<RectanglePrimitiveData>(header);
-				dst_rectangle->dimensions.position = (Vadon::Math::Vector::rotate(dst_rectangle->dimensions.position, transform.rotation) * transform.scale) + transform.position;
-				dst_rectangle->rotation = dst_rectangle->rotation + transform.rotation;
-				dst_rectangle->dimensions.size = dst_rectangle->dimensions.size * transform.scale;
+				dst_rectangle->dimensions.position = (Vadon::Math::Vector::rotate(src_rectangle.dimensions.position, transform.rotation) * transform.scale) + transform.position;
+				dst_rectangle->rotation = src_rectangle.rotation + transform.rotation;
+				dst_rectangle->dimensions.size = src_rectangle.dimensions.size * transform.scale;
+				dst_rectangle->thickness = src_rectangle.thickness;
+				dst_rectangle->color = src_rectangle.color.value;
 
 				data_it += sizeof(Vadon::Render::Canvas::Rectangle);
 			}
@@ -767,8 +781,11 @@ namespace Vadon::Private::Render::Canvas
 
 				CirclePrimitiveData* dst_circle = canvas_system.m_frame_data.allocate_primitive<CirclePrimitiveData>(header);
 
-				dst_circle->position = (dst_circle->position * transform.scale) + transform.position;
-				dst_circle->radius = dst_circle->radius * transform.scale;
+				dst_circle->position = (src_circle.position * transform.scale) + transform.position;
+				dst_circle->radius = src_circle.radius * transform.scale;
+				dst_circle->uv_dimensions.position = src_circle.uv_dimensions.position;
+				dst_circle->uv_dimensions.size = src_circle.uv_dimensions.size;
+				dst_circle->color = src_circle.color.value;
 
 				data_it += sizeof(Vadon::Render::Canvas::Circle);
 			}
@@ -781,15 +798,18 @@ namespace Vadon::Private::Render::Canvas
 				canvas_system.m_frame_data.add_command(PrimitiveType::SPRITE, src_sprite.render_state);
 
 				const Vadon::Render::RHI::TextureHandle texture_handle = src_sprite.texture.is_valid() ? src_sprite.texture : canvas_system.get_fallback_texture();
-				texture_indices[0] = rhi_device.get_texture_heap_index(canvas_system.get_fallback_texture(), Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
+				texture_indices[0] = rhi_device.get_texture_heap_index(texture_handle, Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE);
 
 				const PrimitiveHeader header = get_primitive_header(item_data, PrimitiveType::SPRITE, src_sprite.material, texture_indices);
 
 				SpritePrimitiveData* dst_sprite = canvas_system.m_frame_data.allocate_primitive<SpritePrimitiveData>(header);
 
-				dst_sprite->dimensions.position = (Vadon::Math::Vector::rotate(dst_sprite->dimensions.position, transform.rotation) * transform.scale) + transform.position;
-				dst_sprite->rotation = dst_sprite->rotation + transform.rotation;
-				dst_sprite->dimensions.size = dst_sprite->dimensions.size * transform.scale;
+				dst_sprite->dimensions.position = (Vadon::Math::Vector::rotate(src_sprite.dimensions.position, transform.rotation) * transform.scale) + transform.position;
+				dst_sprite->rotation = src_sprite.rotation + transform.rotation;
+				dst_sprite->dimensions.size = src_sprite.dimensions.size * transform.scale;
+				dst_sprite->uv_dimensions.position = src_sprite.uv_dimensions.position;
+				dst_sprite->uv_dimensions.size = src_sprite.uv_dimensions.size;
+				dst_sprite->color = src_sprite.color.value;
 
 				data_it += sizeof(Vadon::Render::Canvas::Sprite);
 			}

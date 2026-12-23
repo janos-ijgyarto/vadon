@@ -447,6 +447,8 @@ namespace Vadon::Private::Render
 
 				rhi_device.upload_resource_data(graphics_queue, {}, { &upload_description, 1 });
 			}
+
+			font_data.texture_handle = font_texture_handle;
 		}
 
 		// All succesful, store the new font

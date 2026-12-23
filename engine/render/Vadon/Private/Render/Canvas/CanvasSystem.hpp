@@ -126,7 +126,7 @@ namespace Vadon::Private::Render::Canvas
 
 			std::vector<PrimitiveBatch> primitive_batches;
 
-			uint32_t streamed_camera_offset;
+			uint64_t streamed_camera_offset;
 			Vadon::Render::RHI::BufferOffset streamed_primitives;
 
 			bool is_valid() const { return primitive_batches.empty() == false; }

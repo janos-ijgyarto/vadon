@@ -49,6 +49,8 @@ namespace Vadon::Private::Core
 
 		std::string get_current_path() const override { return std::filesystem::current_path().generic_string(); }
 
+		std::string get_executable_path() const override;
+
 		bool does_file_exist(std::string_view absolute_path) const override;
 		FileMetadata get_file_metadata(std::string_view absolute_path) const override;
 	protected:

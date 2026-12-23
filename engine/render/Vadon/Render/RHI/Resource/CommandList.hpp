@@ -87,7 +87,7 @@ namespace Vadon::Render::RHI
 		BufferHandle buffer;
 		uint32_t root_index;
 		BufferUsage usage;
-		uint32_t offset;
+		uint64_t offset;
 	};
 
 	class CommandList

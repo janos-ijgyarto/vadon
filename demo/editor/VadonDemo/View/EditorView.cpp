@@ -14,8 +14,6 @@
 
 #include <Vadon/ECS/World/World.hpp>
 
-#include <Vadon/Render/GraphicsAPI/Resource/ResourceSystem.hpp>
-
 #include <Vadon/Model/Resource/ResourceSystem.hpp>
 
 namespace VadonDemo::View

@@ -402,6 +402,8 @@ namespace VadonDemo::UI
 
 		dev_gui.start_frame(gui_platform_state);
 
+		dev_gui.apply_platform_interface_feedback(dev_gui.get_platform_feedback());
+
 		// Draw console first
 		m_logger->draw_console(dev_gui);
 

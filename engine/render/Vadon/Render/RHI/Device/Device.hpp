@@ -8,6 +8,8 @@
 #include <Vadon/Render/RHI/Resource/CommandList.hpp>
 #include <Vadon/Render/RHI/Resource/Sampler.hpp>
 #include <Vadon/Render/RHI/Resource/Shader.hpp>
+
+#include <string>
 namespace Vadon::Render::RHI
 {
 	enum class GraphicsAPI : uint8_t
@@ -26,6 +28,9 @@ namespace Vadon::Render::RHI
 		// TODO: optional argument to specify which queue(s) to create
 		bool enable_validation = false;
 		bool enable_backend_validation = false;
+
+		// FIXME: should this be exposed?
+		std::string agility_sdk_path;
 
 		// FIXME: this is very hacky, we need a more robust system!
 		static const char* get_graphics_api_name(GraphicsAPI graphics_api)
@@ -73,7 +78,7 @@ namespace Vadon::Render::RHI
 
 		virtual StreamerHandle create_streamer(const StreamerDescription& description) = 0;
 		virtual BufferHandle get_streamer_constant_buffer(StreamerHandle streamer_handle) const = 0;
-		virtual uint32_t stream_constant_data(StreamerHandle streamer_handle, const void* data, uint32_t data_size) = 0;
+		virtual uint64_t stream_constant_data(StreamerHandle streamer_handle, const void* data, uint32_t data_size) = 0;
 		virtual StreamerCopyBatch begin_streamer_copy_batch(StreamerHandle streamer_handle) = 0;
 		virtual BufferOffset stream_buffer_data(StreamerHandle streamer_handle, const StreamBufferDataDescription& description) = 0;
 		virtual BufferOffset stream_texture_data(StreamerHandle streamer_handle, const StreamTextureDataDescription& description) = 0;

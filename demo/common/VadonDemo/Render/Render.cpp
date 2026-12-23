@@ -334,6 +334,7 @@ namespace VadonDemo::Render
 
 			Vadon::Render::RHI::TextureUploadDescription upload_description = {};
 			upload_description.texture = rhi_texture_handle;
+			upload_description.subresources = { &subresource_desc, 1 };
 			upload_description.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
 
 			rhi_device.upload_resource_data(graphics_queue, {}, { &upload_description, 1 });
@@ -460,7 +461,9 @@ namespace VadonDemo::Render
 			// First create default shader
 			Vadon::Render::RHI::GraphicsShaderDescription shader_desc = {};
 			shader_desc.stages = shader_stages;
+			shader_desc.input_assembly.topology = Vadon::Render::RHI::Topology::TRIANGLE_LIST;
 			shader_desc.output_merger.render_targets = shader_rts;
+			shader_desc.rasterizer.fill_mode = Vadon::Render::RHI::RasterizerFillMode::SOLID;
 
 			m_fullscreen_copy_shader = rhi_device.create_graphics_shader(shader_desc);
 			if (m_fullscreen_copy_shader.is_valid() == false)

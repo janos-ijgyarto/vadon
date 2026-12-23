@@ -225,6 +225,7 @@ namespace
 		std::string api;
 		std::string extension;
 		std::vector<char> data;
+		std::vector<char> pdb;
 	};
 
 	struct ShaderBundle
@@ -337,9 +338,15 @@ namespace
 			arguments.push_back(L"-Qstrip_debug");
 			arguments.push_back(L"-Qstrip_reflect");
 		}
+		else
+		{
+			arguments.push_back(DXC_ARG_DEBUG); //-Zi
+			// FIXME: only embed for shaders embedded in CPP sources!
+			arguments.push_back(L"-Qembed_debug");
+			arguments.push_back(L"-Od"); // -Od
+		}
 
 		arguments.push_back(DXC_ARG_WARNINGS_ARE_ERRORS); //-WX
-		arguments.push_back(DXC_ARG_DEBUG); //-Zi
 
 		for (const std::wstring& define : config.defines)
 		{
@@ -382,27 +389,34 @@ namespace
 		CompiledShader compiled_shader;
 		compiled_shader.api = "D3D12";
 		compiled_shader.extension = ".cso";
-				
-		ComPtr<IDxcBlob> shader_blob = nullptr;
-		ComPtr<IDxcBlobUtf16> shader_name = nullptr;
-
-		compile_result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&shader_blob), &shader_name);
-		if (shader_blob != nullptr)
+		
 		{
-			compiled_shader.data.resize(shader_blob->GetBufferSize());
-			memcpy(compiled_shader.data.data(), shader_blob->GetBufferPointer(), shader_blob->GetBufferSize());
+			ComPtr<IDxcBlob> shader_blob = nullptr;
+			ComPtr<IDxcBlobUtf16> shader_name = nullptr;
 
-			shader_bundle.shaders.push_back(compiled_shader);
-		}
-		else
-		{
-			std::cerr << "Failed to get shader binary data!";
-			return false;
+			compile_result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&shader_blob), &shader_name);
+			if (shader_blob != nullptr)
+			{
+				compiled_shader.data.resize(shader_blob->GetBufferSize());
+				memcpy(compiled_shader.data.data(), shader_blob->GetBufferPointer(), shader_blob->GetBufferSize());
+
+				shader_bundle.shaders.push_back(compiled_shader);
+			}
+			else
+			{
+				std::cerr << "Failed to get shader binary data!";
+				return false;
+			}
 		}
 
 		// Add dependencies
 		// TODO: use this in build system to catch when dependencies change and recompile shaders!
 		shader_bundle.dependencies = include_handler.get_includes();
+
+		if (config.is_debug == true)
+		{
+			// TODO: PDBs! (when not embedded in CPP source)
+		}
 #endif
 		return true;
 	}

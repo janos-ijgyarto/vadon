@@ -91,7 +91,7 @@ namespace Vadon::Private::Render::RHI::NRI
 
 		StreamerHandle create_streamer(const StreamerDescription& description) override;
 		BufferHandle get_streamer_constant_buffer(StreamerHandle streamer_handle) const override;
-		uint32_t stream_constant_data(StreamerHandle streamer_handle, const void* data, uint32_t data_size) override;
+		uint64_t stream_constant_data(StreamerHandle streamer_handle, const void* data, uint32_t data_size) override;
 		StreamerCopyBatch begin_streamer_copy_batch(StreamerHandle streamer_handle) override;
 		BufferOffset stream_buffer_data(StreamerHandle streamer_handle, const StreamBufferDataDescription& description) override;
 		BufferOffset stream_texture_data(StreamerHandle streamer_handle, const StreamTextureDataDescription& description) override;

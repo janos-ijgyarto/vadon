@@ -17,11 +17,14 @@
 
 #include <Vadon/Core/Environment.hpp>
 #include <Vadon/Core/Configuration.hpp>
+#include <Vadon/Core/File/FileSystem.hpp>
 
 #include <Vadon/Utilities/Container/Map/ConstexprMap.hpp>
 
 #define TINYDDSLOADER_IMPLEMENTATION
 #include <Vadon/Private/Render/RHI/tinyddsloader.h>
+
+#include <filesystem>
 
 namespace
 {
@@ -251,6 +254,8 @@ namespace Vadon::Private::Render::RHI
 		device_description.enable_validation = true;
 		device_description.enable_backend_validation = true;
 #endif
+		const std::filesystem::path exe_path = core.get_system<Vadon::Core::FileSystem>().get_executable_path();
+		device_description.agility_sdk_path = (exe_path.parent_path() / "AgilitySDK").string();
 
 		return std::make_unique<NRI::RHISystem>(core, device_description);
 #else

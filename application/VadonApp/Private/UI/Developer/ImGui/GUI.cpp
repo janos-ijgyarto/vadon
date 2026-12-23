@@ -275,11 +275,11 @@ namespace VadonApp::Private::UI::Developer::ImGUI
             uint32_t sampler_index;
             uint32_t vertex_buffer;
             uint32_t vertex_offset;
-        };
-
-        struct alignas(16) ShaderVertexConstants
-        {
-            Vadon::Math::Matrix4 model_view_projection;
+            // NOTE: copied from NRI implementation
+            // TODO: HDR and gamma?
+            float inv_display_width;
+            float inv_display_height;
+            uint32_t _padding[2];
         };
     }
 
@@ -298,7 +298,6 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         size_t m_texture_counter;
 
         Vadon::Render::RHI::BufferOffset m_streamed_draw_data;
-        uint32_t m_streamed_constants_offset;
 
         Internal(GUISystem& gui_system)
             : m_gui_system(gui_system)
@@ -318,31 +317,16 @@ namespace VadonApp::Private::UI::Developer::ImGUI
             Vadon::Core::EngineCoreInterface& engine_core = m_gui_system.get_application().get_engine_core();
             Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
 
-            // Update constant buffer
-            {
-                // Setup orthographic projection matrix into our constant buffer
-                // Our visible imgui space lies from draw_data->DisplayPos (top left) to draw_data->DisplayPos+data_data->DisplaySize (bottom right). DisplayPos is (0,0) for single viewport apps.
-                float L = imgui_draw_data->DisplayPos.x;
-                float R = imgui_draw_data->DisplayPos.x + imgui_draw_data->DisplaySize.x;
-                float T = imgui_draw_data->DisplaySize.y;
-                float B = imgui_draw_data->DisplaySize.y + imgui_draw_data->DisplaySize.y;
-
-                ShaderVertexConstants constant_buffer_data;
-                constant_buffer_data.model_view_projection =
-                {
-                    { 2.0f / (R - L),   0.0f,           0.0f,       0.0f },
-                    { 0.0f,         2.0f / (T - B),     0.0f,       0.0f },
-                    { 0.0f,         0.0f,           0.5f,       0.0f },
-                    { (R + L) / (L - R),  (T + B) / (B - T),    0.5f,       1.0f },
-                };
-
-                m_streamed_constants_offset = rhi_device.stream_constant_data(m_streamer, &m_streamed_constants_offset, static_cast<uint32_t>(sizeof(ShaderVertexConstants)));
-            }
-
             uint32_t total_draw_command_num = 0;
             for (int cmd_list_index = 0; cmd_list_index < imgui_draw_data->CmdListsCount; ++cmd_list_index)
             {
                 total_draw_command_num += imgui_draw_data->CmdLists[cmd_list_index]->CmdBuffer.Size;
+            }
+
+            if (total_draw_command_num == 0)
+            {
+                // Nothing to do
+                return;
             }
 
             // First collect batches for all vertices and indices (need the offsets for the root constants)
@@ -383,17 +367,13 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 
             command_buffer.begin_render_pass(render_pass_command);
 
-            command_buffer.set_viewports(std::span<const Vadon::Render::Viewport>(&context.viewport, 1));
-
-            // Set the vertex shader constants buffer
             {
-                Vadon::Render::RHI::SetRootBufferDescription vs_constants_desc = {};
-                vs_constants_desc.buffer = rhi_device.get_streamer_constant_buffer(m_streamer);
-                vs_constants_desc.root_index = 0;
-                vs_constants_desc.usage = Vadon::Render::RHI::BufferUsage::CONSTANT;
-                vs_constants_desc.offset = m_streamed_constants_offset;
+                Vadon::Render::Viewport viewport = {};
+                viewport.rectangle.position = { imgui_draw_data->DisplayPos.x, imgui_draw_data->DisplayPos.y };
+                viewport.rectangle.size = { imgui_draw_data->DisplaySize.x, imgui_draw_data->DisplaySize.y };
+                viewport.depth_min_max = { 0, 1 };
 
-                command_buffer.set_root_buffer(vs_constants_desc);
+                command_buffer.set_viewports(std::span<const Vadon::Render::Viewport>(&viewport, 1));
             }
 
             // Vertex data needs the global offset in streamer buffer
@@ -417,6 +397,8 @@ namespace VadonApp::Private::UI::Developer::ImGUI
             ImGuiRootConstants root_constants = {};
             root_constants.sampler_index = rhi_device.get_sampler_heap_index(m_sampler);
             root_constants.vertex_buffer = rhi_device.get_buffer_heap_index(m_streamed_draw_data.buffer, Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE);
+            root_constants.inv_display_width = 1.0f / imgui_draw_data->DisplaySize.x;
+            root_constants.inv_display_height = 1.0f / imgui_draw_data->DisplaySize.y;
 
             for (int cmd_list_index = 0; cmd_list_index < imgui_draw_data->CmdListsCount; ++cmd_list_index)
             {
@@ -446,7 +428,7 @@ namespace VadonApp::Private::UI::Developer::ImGUI
                         // FIXME: proper fallback texture?
                         Vadon::Render::RHI::TextureHandle draw_texture = m_fonts_texture;
                         {
-                            auto texture_it = m_texture_lookup.find(*static_cast<size_t*>(current_imgui_command.GetTexID()));
+                            auto texture_it = m_texture_lookup.find((size_t)current_imgui_command.GetTexID());
                             if (texture_it != m_texture_lookup.end())
                             {
                                 draw_texture = texture_it->second;
@@ -464,7 +446,7 @@ namespace VadonApp::Private::UI::Developer::ImGUI
                     }
                 }
 
-                vertex_offset += current_imgui_command_list->VtxBuffer.Size;
+                vertex_offset += current_imgui_command_list->VtxBuffer.Size * sizeof(ImDrawVert);
                 index_offset += current_imgui_command_list->IdxBuffer.Size;
             }
 
@@ -1299,7 +1281,9 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 
             Vadon::Render::RHI::GraphicsShaderDescription shader_desc = {};
             shader_desc.stages = shader_stages;
+            shader_desc.input_assembly.topology = Vadon::Render::RHI::Topology::TRIANGLE_LIST;
             shader_desc.output_merger.render_targets = shader_rts;
+            shader_desc.rasterizer.fill_mode = Vadon::Render::RHI::RasterizerFillMode::SOLID;
 
             m_internal->m_shader = rhi_device.create_graphics_shader(shader_desc);
             if (m_internal->m_shader.is_valid() == false)
@@ -1313,10 +1297,8 @@ namespace VadonApp::Private::UI::Developer::ImGUI
         {
             // Have enough room for both constant buffer and draw vertices
             Vadon::Render::RHI::StreamerDescription streamer_desc = {};
-            streamer_desc.constant_buffer_size = static_cast<uint32_t>(4 * Vadon::Utilities::align_up(sizeof(ShaderVertexConstants), 256)); // FIXME: get alignment requirement from device!
             streamer_desc.dynamic_buffer_description.usage = Vadon::Render::RHI::BufferUsage::INDEX | Vadon::Render::RHI::BufferUsage::SHADER_RESOURCE | Vadon::Render::RHI::BufferUsage::BYTE_ADDRESS;
             streamer_desc.queued_frames = 3;
-            streamer_desc.capacity = Internal::c_init_streamer_capacity * (sizeof(ImDrawVert) + sizeof(ImDrawIdx));
 
             m_internal->m_streamer = rhi_device.create_streamer(streamer_desc);
         }
@@ -1385,6 +1367,8 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 
     void GUISystem::update_platform_state(const GUIPlatformState& platform_state)
     {
+        process_platform_events(platform_state);
+
         ImGuiIO& io = ImGui::GetIO();
 
         // Setup display size (every frame to accommodate for window resizing)

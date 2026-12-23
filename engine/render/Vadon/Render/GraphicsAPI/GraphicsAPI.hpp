@@ -13,7 +13,7 @@ namespace Vadon::Render
 		INDEXED_INSTANCED
 	};
 
-	struct DrawCommand
+	struct LegacyDrawCommand
 	{
 		DrawCommandType type = DrawCommandType::DEFAULT;
 		

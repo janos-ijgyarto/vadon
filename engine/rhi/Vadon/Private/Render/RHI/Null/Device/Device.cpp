@@ -410,7 +410,7 @@ namespace Vadon::Private::Render::RHI::Null
 		return streamer.constant_buffer;
 	}
 
-	uint32_t Device::stream_constant_data(StreamerHandle /*streamer_handle*/, const void* /*data*/, uint32_t /*data_size*/) 
+	uint64_t Device::stream_constant_data(StreamerHandle /*streamer_handle*/, const void* /*data*/, uint32_t /*data_size*/)
 	{
 		// TODO: track constant allocations
 		return 0;

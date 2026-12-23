@@ -4,9 +4,10 @@ using System.IO;
 
 namespace Vadon.Engine.ThirdParty
 {
-    [Sharpmake.Export]
     public abstract class ExportProject : Sharpmake.Project
     {
+        public static string EngineThirdPartyPath { get { return Path.Combine(Utilities.ConfigurationParameters.RepositoryPath, "engine/third_party"); } }
+
         public ExportProject()
             : base(typeof(Target))
         {            
@@ -102,8 +103,6 @@ namespace Vadon.Engine.ThirdParty
     [Sharpmake.Export]
     public abstract class InstalledProject : ExportProject
     {
-        public static string EngineThirdPartyPath { get { return Path.Combine(Utilities.ConfigurationParameters.RepositoryPath, "engine/third_party"); } }
-
         public static string EngineInstallPath { get { return Path.Combine(Utilities.ConfigurationParameters.ThirdPartyInstallPath, "engine"); } }
         
         public InstalledProject()
@@ -255,6 +254,41 @@ namespace Vadon.Engine.ThirdParty
     }
 
     [Sharpmake.Export]
+    public class AgilitySDK : InstalledProject
+    {
+        public AgilitySDK()
+        {
+            Name = "AgilitySDK";
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/debug/bin/{Name}/D3D12Core.dll", Name
+            ));
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/debug/bin/{Name}/d3d12SDKLayers.dll", Name
+            ));
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/bin/{Name}/D3D12Core.dll", Name
+            ));
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/bin/{Name}/d3d12SDKLayers.dll", Name
+            ));
+        }
+    }
+
+    [Sharpmake.Export]
     public class NRI_D3D12 : InstalledProject
     {
         public NRI_D3D12()
@@ -267,6 +301,8 @@ namespace Vadon.Engine.ThirdParty
             base.ConfigureAll(conf, target);
 
             conf.AddPublicDependency<NRI_Shared>(target);
+
+            conf.AddPrivateDependency<AgilitySDK>(target);
 
             conf.AddPrivateDependency<D3D12>(target);
             conf.AddPrivateDependency<DXGI>(target);
@@ -319,6 +355,19 @@ namespace Vadon.Engine.ThirdParty
             
             conf.TargetPath = $"{EngineInstallPath}/x64-windows/bin";
             conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/lib";
+        }
+    }
+
+    public static class whereami
+    {
+        public static void AddToProject(Sharpmake.Project project)
+        {
+            project.AdditionalSourceRootPaths.Add($"{ExportProject.EngineThirdPartyPath}/whereami");
+        }
+
+        public static void AddToConfig(Sharpmake.Project.Configuration conf)
+        {
+            conf.IncludePrivatePaths.Add($"{ExportProject.EngineThirdPartyPath}/whereami");
         }
     }
 }

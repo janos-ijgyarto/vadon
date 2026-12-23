@@ -53,6 +53,10 @@ function Vcpkg-Install-Manifest {
     )
 
     & $sharpmakeConfig.vcpkgExe $vcpkgArgs
+
+    if($LASTEXITCODE -ne 0) {
+        throw "Error while installing via vcpkg!"
+    }
 }
 
 function Setup-ThirdParty {

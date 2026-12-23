@@ -155,6 +155,7 @@ namespace VadonDemo::Render
 
 			Vadon::Render::Canvas::Viewport canvas_viewport;
 			canvas_viewport.target = m_main_render_target;
+			canvas_viewport.viewport_params.depth_min_max = { 0, 1 };
 
 			render_context.viewports.push_back(canvas_viewport);
 
@@ -287,6 +288,7 @@ namespace VadonDemo::Render
 					Vadon::Render::Viewport viewport;
 					viewport.rectangle.size = main_rt_dims * viewport_scale;
 					viewport.rectangle.position = (window_dims - viewport.rectangle.size) * 0.5f;
+					viewport.depth_min_max = { 0, 1 };
 
 					command_buffer.set_viewports({ &viewport, 1 });
 
@@ -337,7 +339,6 @@ namespace VadonDemo::Render
 
 					VadonApp::UI::Developer::GUIRenderContext gui_render_context = {};
 					gui_render_context.target = m_window_texture.texture;
-					gui_render_context.viewport.rectangle.size = Vadon::Math::Vector2{ window_desc.width, window_desc.height };
 
 					dev_gui_system.render(command_buffer, gui_render_context);
 				};
