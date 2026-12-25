@@ -224,9 +224,10 @@ namespace Vadon::Model
 					const float time_difference = std::abs(other_key_data.time - key_data.time);
 					const float key_factor = float(min_key_distance) / float(time_difference);
 					
-					current_channel_sample.value = is_before_closest ? 
-						lerp_variant_values(key_data.value, other_key_data.value, key_factor)
-						: lerp_variant_values(other_key_data.value, key_data.value, 1.0f - key_factor);
+					// NOTE: we always lerp using "earlier -> later" w.r.t key time
+					// When the closest key is later, we swap places and flip the factor
+					current_channel_sample.value = is_before_closest ? lerp_variant_values(other_key_data.value, key_data.value, 1.0f - key_factor)
+						: lerp_variant_values(key_data.value, other_key_data.value, key_factor);
 				}
 				else
 				{

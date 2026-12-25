@@ -82,7 +82,6 @@ namespace VadonDemo::View
 		Vadon::ECS::ComponentRegistry::register_component_type<VFXComponent>();
 
 		TypeRegistry::add_property<VFXComponent>(VADON_GET_MEMBER_UUID(VFXComponent, vfx_prefab), Vadon::Utilities::MemberVariableBind<&VFXComponent::vfx_prefab>().bind_member_getter().bind_member_setter());
-		TypeRegistry::add_property<VFXComponent>(VADON_GET_MEMBER_UUID(VFXComponent, animation), Vadon::Utilities::MemberVariableBind<&VFXComponent::animation>().bind_member_getter().bind_member_setter());
 		TypeRegistry::add_property<VFXComponent>(VADON_GET_MEMBER_UUID(VFXComponent, lifetime), Vadon::Utilities::MemberVariableBind<&VFXComponent::lifetime>().bind_member_getter().bind_member_setter());
 
 		Vadon::Utilities::TypeMetadata<VFXComponent> vfx_metadata(metadata_registry);
@@ -91,9 +90,6 @@ namespace VadonDemo::View
 
 		vfx_metadata.add_property(VADON_GET_MEMBER_UUID(VFXComponent, vfx_prefab))
 			.add_metadata(::Vadon::Foundation::CommonPropertyMetadata::NAME, "VFX Prefab");
-
-		vfx_metadata.add_property(VADON_GET_MEMBER_UUID(VFXComponent, animation))
-			.add_metadata(::Vadon::Foundation::CommonPropertyMetadata::NAME, "Animation");
 
 		vfx_metadata.add_property(VADON_GET_MEMBER_UUID(VFXComponent, lifetime))
 			.add_metadata(::Vadon::Foundation::CommonPropertyMetadata::NAME, "Lifetime");

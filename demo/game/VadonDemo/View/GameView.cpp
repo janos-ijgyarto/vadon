@@ -176,17 +176,7 @@ namespace VadonDemo::View
 			}
 		}
 
-		auto vfx_anim_component = component_manager.add_component<Vadon::Model::AnimationComponent>(vfx_entity);
-		if (vfx_anim_component.is_valid() == true)
-		{
-			if (projectile_vfx->animation.is_valid() == true)
-			{
-				Vadon::Model::AnimationSystem& anim_system = m_game_core.get_engine_core().get_system<Vadon::Model::AnimationSystem>();
-				const Vadon::Model::AnimationHandle anim_handle = anim_system.load_animation(projectile_vfx->animation);
-
-				vfx_anim_component->player.set_animation(m_game_core.get_engine_core(), anim_handle);
-			}
-		}
+		// TODO: initialize animation?
 
 		m_game_core.get_core().entity_added(ecs_world, vfx_entity);
 	}
