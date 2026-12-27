@@ -135,7 +135,7 @@ namespace VadonDemo::Model
 		}
 
 		const Core::GlobalConfiguration& global_config = m_core.get_global_config();
-		const float teleport_radius_sq = Vadon::Math::Vector::length_squared(global_config.viewport_size * 0.55f);
+		const float teleport_radius_sq = Vadon::Math::Vector::length_squared(Vadon::Math::Vector2(global_config.viewport_size) * 0.55f);
 
 		auto enemy_query = component_manager.run_component_query<EnemyBase&, Transform2D*, Velocity2D*, EnemyMovement*>();
 		for (auto enemy_it = enemy_query.get_iterator(); enemy_it.is_valid() == true; enemy_it.next())
@@ -224,7 +224,7 @@ namespace VadonDemo::Model
 		}
 
 		const Core::GlobalConfiguration& global_config = m_core.get_global_config();
-		const float spawn_radius = Vadon::Math::Vector::length(global_config.viewport_size * 0.5f);
+		const float spawn_radius = Vadon::Math::Vector::length(Vadon::Math::Vector2(global_config.viewport_size) * 0.5f);
 
 		// NOTE: currently all spawners just keep spawning once the delay counts down
 		// Need to implement limits on enemy numbers and a priority system

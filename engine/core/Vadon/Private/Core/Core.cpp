@@ -15,7 +15,6 @@ namespace Vadon::Core
         EngineEnvironment::initialize(environment);
 
         Vadon::Private::Render::RenderSystem::init_engine_environment(environment);
-        Vadon::Private::Render::GraphicsAPIBase::init_engine_environment(environment);
     }
 
     void register_engine_types()
@@ -147,8 +146,8 @@ namespace Vadon::Private::Core
             return false;
         }
 
-        m_graphics_api = Render::GraphicsAPIBase::get_graphics_api(*this);
-        if (m_graphics_api->initialize() == false)
+        m_rhi = Render::RHI::RHISystemBase::get_rhi(*this);
+        if (m_rhi->initialize() == false)
         {
             Vadon::Core::Logger::log_error(c_failure_message);
             return false;
@@ -184,9 +183,9 @@ namespace Vadon::Private::Core
         m_resource_system.shutdown();
         m_task_system.shutdown();
         m_render_system.shutdown();
-        if (m_graphics_api != nullptr)
+        if (m_rhi != nullptr)
         {
-            m_graphics_api->shutdown();
+            m_rhi->shutdown();
         }
 
         Vadon::Core::Logger::log_message("Vadon shut down successfully.\n");

@@ -54,6 +54,51 @@ namespace Vadon.Tools.ThirdParty
     }
 
     [Sharpmake.Export]
+    public class DXIL : ExportProject
+    {
+        public DXIL()
+            : base()
+        {            
+            Name = "dxil";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            conf.Output = Configuration.OutputType.Dll;
+            conf.ExportDllSymbols = false;
+
+            KitsRootEnum kitsRootVersion = KitsRootPaths.GetUseKitsRootForDevEnv(target.DevEnvironment);
+
+            string kitRootPath = Sharpmake.KitsRootPaths.GetRoot(kitsRootVersion);
+
+            conf.TargetPath = Path.Combine(kitRootPath, "bin", Options.Vc.General.WindowsTargetPlatformVersion.v10_0_26100_0.ToVersionString(), "x64");
+        }
+    }
+
+    [Sharpmake.Export]
+    public class DXCompiler : ExportProject
+    {
+        public DXCompiler()
+            : base()
+        {            
+            Name = "dxcompiler";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            conf.Output = Configuration.OutputType.Dll;
+
+            KitsRootEnum kitsRootVersion = KitsRootPaths.GetUseKitsRootForDevEnv(target.DevEnvironment);
+
+            string kitRootPath = Sharpmake.KitsRootPaths.GetRoot(kitsRootVersion);
+
+            conf.TargetPath = Path.Combine(kitRootPath, "bin", Options.Vc.General.WindowsTargetPlatformVersion.v10_0_26100_0.ToVersionString(), "x64");
+
+            conf.AddPrivateDependency<DXIL>(target);
+        }
+    }
+
+    [Sharpmake.Export]
     public abstract class QtModule : ExportProject
     {
         protected string ModuleName;
@@ -135,59 +180,6 @@ namespace Vadon.Tools.ThirdParty
             // NOTE: using system paths since this is 3rd party code
             conf.IncludeSystemPaths.Add($"{ToolsInstallPath}/x64-windows/include");
             // NOTE: not adding library paths, need to let dependencies decide which optimization uses which build
-        }
-    }
-
-    
-    // FIXME: replace with CustomFileBuildStep once FastBuild issue is resolved!
-    [Sharpmake.Generate]
-    public class InstallDependencies : ToolsProject
-    {
-        public static string VcpkgPath { get { return Path.Combine(Utilities.ConfigurationParameters.VcpkgPath, "vcpkg.exe"); } }
-        
-        protected static string ToolsManifestFile { get { return "vcpkg.json"; } }
-
-        protected static string ToolsStatusFile { get { return "vcpkg/status"; } }
-        
-        public InstallDependencies()
-            : base()
-        {
-            Name = "InstallDependencies";
-        }
-
-        public override void ConfigureAll(Configuration conf, Target target)
-        {
-            base.ConfigureAll(conf, target);
-
-            conf.Output = Configuration.OutputType.Utility;
-
-            conf.Options.Add(Options.Vc.General.DisableFastUpToDateCheck.Enable);
-
-            conf.ProjectPath += "/third_party";
-
-            // No need to include its own path
-            conf.IncludeSystemPaths.Clear();
-
-            conf.SolutionFolder += "/ThirdParty";
-
-            conf.EventPreBuildExe.Add(
-                new Configuration.BuildStepExecutable(
-                    VcpkgPath,
-                    $"{InstalledProject.ToolsThirdPartyPath}/{ToolsManifestFile}",
-                    $"{InstalledProject.ToolsInstallPath}/{ToolsStatusFile}",
-                    $"install --x-manifest-root={InstalledProject.ToolsThirdPartyPath} --x-install-root={InstalledProject.ToolsInstallPath}"
-                )
-            );
-            conf.ExecuteTargetCopy = true;
-        }
-
-        public override void ConfigureFastBuild(Configuration conf, Target target)
-        {
-            // FIXME: this needs to be a non-FastBuild project to run the utility script
-            // Should instead find a way to add as a pre-build dependency before building
-            // any other node
-            base.ConfigureFastBuild(conf, target);
-            conf.IsFastBuild = false; // Make this non-FastBuild to ensure it can run
         }
     }
 

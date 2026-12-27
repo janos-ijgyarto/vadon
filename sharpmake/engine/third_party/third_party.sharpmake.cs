@@ -4,9 +4,10 @@ using System.IO;
 
 namespace Vadon.Engine.ThirdParty
 {
-    [Sharpmake.Export]
     public abstract class ExportProject : Sharpmake.Project
     {
+        public static string EngineThirdPartyPath { get { return Path.Combine(Utilities.ConfigurationParameters.RepositoryPath, "engine/third_party"); } }
+
         public ExportProject()
             : base(typeof(Target))
         {            
@@ -55,6 +56,21 @@ namespace Vadon.Engine.ThirdParty
     }
 
     [Sharpmake.Export]
+    public class D3D12 : ExportProject
+    {
+        public D3D12()
+            : base()
+        {            
+            Name = "d3d12";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            conf.Output = Configuration.OutputType.Lib;
+        }
+    }
+
+    [Sharpmake.Export]
     public class DXGI : ExportProject
     {
         public DXGI()
@@ -87,8 +103,6 @@ namespace Vadon.Engine.ThirdParty
     [Sharpmake.Export]
     public abstract class InstalledProject : ExportProject
     {
-        public static string EngineThirdPartyPath { get { return Path.Combine(Utilities.ConfigurationParameters.RepositoryPath, "engine/third_party"); } }
-
         public static string EngineInstallPath { get { return Path.Combine(Utilities.ConfigurationParameters.ThirdPartyInstallPath, "engine"); } }
         
         public InstalledProject()
@@ -103,96 +117,6 @@ namespace Vadon.Engine.ThirdParty
             // NOTE: using system paths since this is 3rd party code
             conf.IncludeSystemPaths.Add($"{EngineInstallPath}/x64-windows/include");
             // NOTE: not adding library paths, need to let dependencies decide which optimization uses which build
-        }
-    }
-
-    [Sharpmake.Generate]
-    public class InstallDependencies : EngineProject
-    {
-        public static string VcpkgPath { get { return Path.Combine(Utilities.ConfigurationParameters.VcpkgPath, "vcpkg.exe"); } }
-
-        protected static string EngineManifestFile { get { return "vcpkg.json"; } }
-
-        protected static string EngineStatusFile { get { return "vcpkg/status"; } }
-
-        public InstallDependencies()
-            : base()
-        {
-            Name = "InstallEngineDependencies";
-        }
-
-        public override void ConfigureAll(Configuration conf, Target target)
-        {
-            base.ConfigureAll(conf, target);
-
-            conf.Output = Configuration.OutputType.Utility;
-
-            conf.Options.Add(Options.Vc.General.DisableFastUpToDateCheck.Enable);
-
-            conf.ProjectPath += "/third_party";
-
-            // No need to include its own path
-            conf.IncludePaths.Clear();
-
-            conf.SolutionFolder += "/ThirdParty";
-
-            conf.EventPreBuildExe.Add(
-                new Configuration.BuildStepExecutable(
-                    VcpkgPath,
-                    $"{InstalledProject.EngineThirdPartyPath}/{EngineManifestFile}",
-                    $"{InstalledProject.EngineInstallPath}/{EngineStatusFile}",
-                    $"install --x-manifest-root={InstalledProject.EngineThirdPartyPath} --x-install-root={InstalledProject.EngineInstallPath}"
-                )
-            );
-            conf.ExecuteTargetCopy = true;
-        }
-
-        public override void ConfigureFastBuild(Configuration conf, Engine.Target target)
-        {
-            // FIXME: this needs to be a non-FastBuild project to run the utility script
-            // Should instead find a way to add as a pre-build dependency before building
-            // any other node
-            base.ConfigureFastBuild(conf, target);
-            conf.IsFastBuild = false;
-        }
-    }
-
-    public static class InstallEngineDependencies
-    {
-        public static string VcpkgPath { get { return Path.Combine(Utilities.ConfigurationParameters.VcpkgPath, "vcpkg.exe"); } }
-
-        private static string EngineManifestFile { get { return "vcpkg.json"; } }
-
-        private static string EngineStatusFile { get { return "vcpkg/status"; } }
-
-        // FIXME: currently this doesn't work with FastBuild, need environment variables!
-        public static void AddInstallStep(Sharpmake.Project.Configuration conf, Target target)
-        {
-            conf.CustomFileBuildSteps.Add(new Sharpmake.Project.Configuration.CustomFileBuildStep
-            {
-                KeyInput = $"{InstalledProject.EngineThirdPartyPath}/{EngineManifestFile}",
-                Output = $"{InstalledProject.EngineInstallPath}/{EngineStatusFile}",
-                Description = $"InstallEngineDependencies",
-                Executable = VcpkgPath,
-                ExecutableArguments = $"install --x-manifest-root={InstalledProject.EngineThirdPartyPath} --x-install-root={InstalledProject.EngineInstallPath}"
-            }
-            );
-        }
-
-        public static string GetInstallScript(Platform platform)
-        {
-            switch(platform)
-            {
-                case Platform.win64:
-                    return GetWin64InstallScript();
-                default:
-                    throw new System.NotImplementedException();
-            }
-        }
-
-        private static string GetWin64InstallScript()
-        {
-            return @$"call {VcpkgPath} install --x-manifest-root={InstalledProject.EngineThirdPartyPath} --x-install-root={InstalledProject.EngineInstallPath}";
         }
     }
 
@@ -266,13 +190,169 @@ namespace Vadon.Engine.ThirdParty
             conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/lib";
         }
     }
-    
+
+    [Sharpmake.Export]
+    public class MSDFGen : InstalledProject
+    {
+        public MSDFGen()
+        {
+            Name = "msdfgen";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            conf.Output = Configuration.OutputType.Dll;
+
+            conf.TargetFileName = "msdfgen-core";
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+
+            conf.TargetPath = $"{EngineInstallPath}/x64-windows/debug/bin";
+            conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/debug/lib";
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.TargetPath = $"{EngineInstallPath}/x64-windows/bin";
+            conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/lib";
+        }
+    }
+
     [Sharpmake.Export]
     public class NlohmannJson : InstalledProject
     {
         public NlohmannJson()
         {
             Name = "NlohmannJson";
+        }
+    }
+
+    [Sharpmake.Export]
+    public class NRI : InstalledProject
+    {
+        public NRI()
+        {
+            Name = "NRI";
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+                        
+            conf.LibraryFiles.Add($"{EngineInstallPath}/x64-windows/debug/lib/NRI.lib");
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.LibraryFiles.Add($"{EngineInstallPath}/x64-windows/lib/NRI.lib");
+        }
+    }
+
+    [Sharpmake.Export]
+    public class NRI_Shared : InstalledProject
+    {
+        public NRI_Shared()
+        {
+            Name = "NRI_Shared";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.AddPublicDependency<NRI>(target);
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+                        
+            conf.LibraryFiles.Add($"{EngineInstallPath}/x64-windows/debug/lib/NRI_Shared.lib");
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.LibraryFiles.Add($"{EngineInstallPath}/x64-windows/lib/NRI_Shared.lib");
+        }
+    }
+
+    [Sharpmake.Export]
+    public class AgilitySDK : InstalledProject
+    {
+        public AgilitySDK()
+        {
+            Name = "AgilitySDK";
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/debug/bin/{Name}/D3D12Core.dll", Name
+            ));
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/debug/bin/{Name}/d3d12SDKLayers.dll", Name
+            ));
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/bin/{Name}/D3D12Core.dll", Name
+            ));
+
+            conf.TargetCopyFilesToSubDirectory.Add(new System.Collections.Generic.KeyValuePair<string, string>(
+                $"{EngineInstallPath}/x64-windows/bin/{Name}/d3d12SDKLayers.dll", Name
+            ));
+        }
+    }
+
+    [Sharpmake.Export]
+    public class NRI_D3D12 : InstalledProject
+    {
+        public NRI_D3D12()
+        {
+            Name = "NRI_D3D12";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            base.ConfigureAll(conf, target);
+
+            conf.AddPublicDependency<NRI_Shared>(target);
+
+            conf.AddPrivateDependency<AgilitySDK>(target);
+
+            conf.AddPrivateDependency<D3D12>(target);
+            conf.AddPrivateDependency<DXGI>(target);
+            conf.AddPrivateDependency<DXGUID>(target);
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+                        
+            conf.LibraryFiles.Add($"{EngineInstallPath}/x64-windows/debug/lib/NRI_D3D12.lib");
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.LibraryFiles.Add($"{EngineInstallPath}/x64-windows/lib/NRI_D3D12.lib");
         }
     }
 
@@ -307,6 +387,19 @@ namespace Vadon.Engine.ThirdParty
             
             conf.TargetPath = $"{EngineInstallPath}/x64-windows/bin";
             conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/lib";
+        }
+    }
+
+    public static class whereami
+    {
+        public static void AddToProject(Sharpmake.Project project)
+        {
+            project.AdditionalSourceRootPaths.Add($"{ExportProject.EngineThirdPartyPath}/whereami");
+        }
+
+        public static void AddToConfig(Sharpmake.Project.Configuration conf)
+        {
+            conf.IncludePrivatePaths.Add($"{ExportProject.EngineThirdPartyPath}/whereami");
         }
     }
 }

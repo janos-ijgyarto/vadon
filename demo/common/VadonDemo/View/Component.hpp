@@ -64,11 +64,9 @@ namespace VadonDemo::View
 	struct VFXComponent
 	{
 		VADON_DECLARE_MEMBER_UUID(vfx_prefab, "3e712271-dacd-46fa-a4a5-959dbf505962");
-		VADON_DECLARE_MEMBER_UUID(animation, "475cc76f-307d-4ba4-b116-87933c7b7c9a");
 		VADON_DECLARE_MEMBER_UUID(lifetime, "d91706ae-4900-4e7d-9479-ceee4bceaa72");
 
 		Vadon::Model::SceneID vfx_prefab;
-		Vadon::Model::AnimationID animation;
 		float lifetime = 1.0f;
 
 		static void register_component(::Vadon::Foundation::TypeMetadataRegistry& metadata_registry);

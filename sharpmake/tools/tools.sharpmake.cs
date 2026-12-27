@@ -237,7 +237,6 @@ namespace Vadon.Tools
 
             conf.AddProject<ShaderCompiler>(target);
             conf.AddProject<Editor.Application>(target);
-            conf.AddProject<ThirdParty.InstallDependencies>(target);
         }
     }
 }

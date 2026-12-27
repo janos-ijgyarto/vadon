@@ -7,7 +7,7 @@
 #include <Vadon/Private/Core/Task/TaskSystem.hpp>
 
 #include <Vadon/Private/Render/RenderSystem.hpp>
-#include <Vadon/Private/Render/GraphicsAPI/GraphicsAPI.hpp>
+#include <Vadon/Private/Render/RHI/RHISystem.hpp>
 
 #include <Vadon/Private/Model/Resource/ResourceSystem.hpp>
 #include <Vadon/Private/Model/Scene/SceneSystem.hpp>
@@ -34,7 +34,7 @@ namespace Vadon::Private::Core
 		TaskSystem m_task_system;
 
 		Render::RenderSystem m_render_system;
-		Render::GraphicsAPIBase::Implementation m_graphics_api;
+		Render::RHI::RHISystemBase::Implementation m_rhi;
 
 		Model::ResourceSystem m_resource_system;
 		Model::SceneSystem m_scene_system;

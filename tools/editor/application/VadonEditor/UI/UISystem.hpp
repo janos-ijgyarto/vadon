@@ -12,7 +12,7 @@ namespace VadonEditor::UI
 {
 	class LauncherDialog;
 	class MainWindow;
-	class RenderWidget;
+	class RenderWindow;
 
 	class UISystem
 	{
@@ -42,7 +42,9 @@ namespace VadonEditor::UI
 
 		LauncherDialog* m_launcher_dialog;
 		MainWindow* m_main_window;
-		RenderWidget* m_viewport_widget;
+
+		RenderWindow* m_viewport_window;
+		QWidget* m_viewport_widget;
 
 		AnimationManager m_animation_manager;
 		ResourceManager m_resource_manager;

@@ -16,7 +16,7 @@
 
 #include <VadonEditor/UI/MainWindow.hpp>
 #include <VadonEditor/UI/Project/LauncherDialog.hpp>
-#include <VadonEditor/UI/Render/RenderWidget.hpp>
+#include <VadonEditor/UI/Render/RenderWindow.hpp>
 
 #include <Vadon/Foundation/Editor/Network/Message/Platform.hpp>
 
@@ -57,10 +57,16 @@ namespace VadonEditor::UI
 					viewport_layout->removeWidget(m_viewport_widget);
 					m_viewport_widget->deleteLater();
 					m_viewport_widget = nullptr;
+					m_viewport_window = nullptr;
 				}
 
-				m_viewport_widget = new RenderWidget(m_main_window);
-				m_viewport_widget->register_client(client_info);
+				RenderWindow* render_window = new RenderWindow();
+				render_window->register_client(client_info);
+
+				m_viewport_window = render_window;
+
+				m_viewport_widget = QWidget::createWindowContainer(render_window);
+				m_viewport_widget->setFocusPolicy(Qt::FocusPolicy::ClickFocus);
 
 				viewport_layout->addWidget(m_viewport_widget, 1);
 				viewport_layout->setStretch(0, 0);
@@ -87,7 +93,7 @@ namespace VadonEditor::UI
 				::Vadon::Foundation::EditorPlatformManagerWindowRequest window_request_response;
 				window_request_response.message_type = ::Vadon::Foundation::EditorPlatformMessageType::MANAGER_WINDOW_REQUEST;
 				window_request_response.id = window_request->id;
-				window_request_response.handle = m_viewport_widget->winId();
+				window_request_response.handle = m_viewport_window->winId();
 
 				VadonEditor::Network::MessageSerializer message_serializer;
 				message_serializer.write_message(::Vadon::Foundation::EditorMessageCategory::PLATFORM, window_request_response);
@@ -109,6 +115,7 @@ namespace VadonEditor::UI
 		, m_launcher_dialog(nullptr)
 		, m_main_window(nullptr)
 		, m_viewport_widget(nullptr)
+		, m_viewport_window(nullptr)
 		, m_shutting_down(false)
 	{
 
@@ -285,6 +292,11 @@ namespace VadonEditor::UI
 		// User did not interrupt close, clean up all widgets
 		m_resource_manager.force_close();
 		m_scene_manager.force_close();
+
+		if (m_viewport_window != nullptr)
+		{
+			m_viewport_window->shutdown_requested();
+		}
 
 		m_main_window->close();
 	}

@@ -18,7 +18,7 @@ namespace VadonDemo::Core
 
 		Vadon::Model::SceneID main_menu_scene;
 		Vadon::Model::SceneID default_start_level;
-		Vadon::Math::Vector2 viewport_size = { 1024, 768 };
+		Vadon::Math::Vector2i viewport_size = { 1024, 768 };
 
 		VADONDEMO_API static void register_type(::Vadon::Foundation::TypeMetadataRegistry& metadata_registry);
 	};

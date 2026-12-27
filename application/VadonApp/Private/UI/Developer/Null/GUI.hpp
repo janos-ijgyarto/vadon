@@ -17,13 +17,19 @@ namespace VadonApp::Private::UI::Developer::Null
 		GUIStyle get_style() const override { return GUIStyle(); }
 
 		void set_platform_window(VadonApp::Platform::WindowHandle /*window_handle*/) override {}
+		void set_platform_parameters(const VadonApp::UI::Developer::GUIPlatformParameters& /*platform_params*/) override {}
+		void set_clipboard_text(std::string_view /*text*/) override {}
+		VadonApp::UI::Developer::GUIPlatformFeedback get_platform_feedback() const { return VadonApp::UI::Developer::GUIPlatformFeedback{}; }
 
-		void start_frame() override;
+		VadonApp::UI::Developer::GUIPlatformState gather_platform_interface_state() override { return VadonApp::UI::Developer::GUIPlatformState{}; }
+		void apply_platform_interface_feedback(const VadonApp::UI::Developer::GUIPlatformFeedback& /*feedback*/) override {}
+
+		void start_frame(const VadonApp::UI::Developer::GUIPlatformState& platform_state) override;
 		void end_frame() override;
 
 		void show_demo_window(bool* open) override;
 
-		void render() override;
+		void render(Vadon::Render::CommandBuffer& command_buffer, const VadonApp::UI::Developer::GUIRenderContext& context) override;
 
 		bool initialize() override;
 		void shutdown() override;

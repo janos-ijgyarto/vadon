@@ -25,6 +25,98 @@ namespace
 	{
 		return (color.value >> 24) < 0xFF;
 	}
+
+	Vadon::ECS::EntityHandle recursive_find_entity_by_id(Vadon::ECS::World& ecs_world, const Vadon::ECS::EntityHandle& root_entity, const Vadon::Model::SceneID& scene_id, const ::Vadon::Foundation::UUID& entity_id)
+	{
+		Vadon::ECS::ComponentManager& component_manager = ecs_world.get_component_manager();
+		auto scene_component = component_manager.get_component<Vadon::Model::SceneComponent>(root_entity);
+		if (scene_component.is_valid() == true)
+		{
+			if (scene_component->scene_info.scene_id == scene_id)
+			{
+				if (scene_component->scene_info.entity_id == entity_id)
+				{
+					return root_entity;
+				}
+			}
+			else if (scene_component->parent_scene_info.scene_id == scene_id)
+			{
+				if (scene_component->parent_scene_info.entity_id == entity_id)
+				{
+					return root_entity;
+				}
+			}
+		}
+
+		const Vadon::ECS::EntityManager& entity_manager = ecs_world.get_entity_manager();
+		const Vadon::ECS::EntityList child_entities = entity_manager.get_children(root_entity);
+		for (const Vadon::ECS::EntityHandle& current_child : child_entities)
+		{
+			const Vadon::ECS::EntityHandle found_child = recursive_find_entity_by_id(ecs_world, current_child, scene_id, entity_id);
+			if (found_child.is_valid() == true)
+			{
+				return found_child;
+			}
+		}
+
+		return Vadon::ECS::EntityHandle{};
+	}
+
+	// FIXME: move all this logic to a shared API!
+	// FIXME2: this needs more improvement, can give the wrong result if an Entity
+	// dynamically added multiple instantiations of the same sub-scene
+	Vadon::ECS::EntityHandle find_entity_in_scene(Vadon::ECS::World& ecs_world, const Vadon::ECS::EntityHandle& start_entity, const ::Vadon::Foundation::UUID& entity_id)
+	{
+		Vadon::ECS::ComponentManager& component_manager = ecs_world.get_component_manager();
+		auto scene_component = component_manager.get_component<Vadon::Model::SceneComponent>(start_entity);
+		if (scene_component.is_valid() == false)
+		{
+			// No scene component, so we can't find the entity
+			return Vadon::ECS::EntityHandle{};
+		}
+
+		Vadon::ECS::EntityHandle search_root_entity;
+
+		const Vadon::ECS::EntityManager& entity_manager = ecs_world.get_entity_manager();
+		if (scene_component->parent_scene_info.scene_id.is_valid() == true)
+		{
+			// Entity is in a sub-scene, so we need to find the root of the sub-scene
+			Vadon::ECS::EntityHandle parent_entity = start_entity;
+			while (true)
+			{
+				Vadon::ECS::EntityHandle next_parent = entity_manager.get_entity_parent(parent_entity);
+				if (next_parent.is_valid() == false)
+				{
+					// This should not happen, but for now assume we are at the root
+					break;
+				}
+
+				auto parent_scene_component = component_manager.get_component<Vadon::Model::SceneComponent>(next_parent);
+				if (parent_scene_component.is_valid() == false)
+				{
+					// This should not happen, but for now assume we are at the root
+					break;
+				}
+
+				if (parent_scene_component->parent_scene_info.scene_id != scene_component->parent_scene_info.scene_id)
+				{
+					// Next parent would be the owner scene, so we are at the root
+					break;
+				}
+
+				parent_entity = next_parent;
+			}
+
+			search_root_entity = parent_entity;
+		}
+		else
+		{
+			// Assume we are the scene root
+			search_root_entity = start_entity;
+		}
+
+		return recursive_find_entity_by_id(ecs_world, search_root_entity, scene_component->scene_info.scene_id, entity_id);
+	}
 }
 
 namespace VadonDemo::View
@@ -107,41 +199,85 @@ namespace VadonDemo::View
 
 		// Update animations
 		{
-			auto anim_query = component_manager.run_component_query<Vadon::Model::AnimationComponent&, TransformComponent*, RenderComponent*>();
-			for (auto anim_it = anim_query.get_iterator(); anim_it.is_valid() == true; anim_it.next())
+			Vadon::Model::ResourceSystem& resource_system = engine_core.get_system<Vadon::Model::ResourceSystem>();
+
+			auto animation_query = component_manager.run_component_query<Vadon::Model::AnimationComponent&>();
+			for (auto animation_it = animation_query.get_iterator(); animation_it.is_valid() == true; animation_it.next())
 			{
-				auto anim_component = anim_it.get_component<Vadon::Model::AnimationComponent>();
-
-				anim_component->player.update(engine_core, view_delta_time);
-
-				const Vadon::Model::AnimationSample anim_sample = anim_component->player.get_sample();
-
-				for (const Vadon::Model::AnimationChannelSample& current_channel : anim_sample.channels)
+				auto anim_component = animation_it.get_component<Vadon::Model::AnimationComponent>();
+				if (anim_component->anim_handle.is_valid() == false)
 				{
-					// FIXME: have a more appropriate way to link channels to the properties that need to be updated!
-					if (current_channel.tag == "radius")
+					// FIXME: move this to when the entity is initialized!
+					if (anim_component->animation.is_valid() == true)
 					{
-						// TODO: make this compatible with model interpolation?
-						// OR assume that this only works for view-only objects?
-						auto transform_component = anim_it.get_component<TransformComponent>();
-						if (transform_component.is_valid() == true)
+						anim_component->anim_handle = resource_system.load_resource(anim_component->animation);
+						VADON_ASSERT(anim_component->anim_handle.is_valid() == true, "Failed to load entity animation!");
+
+						Vadon::Model::EntityAnimation* entity_animation = resource_system.get_resource(anim_component->anim_handle);
+
+						for (const Vadon::Model::AnimationID& current_anim_id : entity_animation->animations)
 						{
-							transform_component->scale = std::get<float>(current_channel.value);
+							const Vadon::Model::AnimationHandle current_anim_handle = resource_system.load_resource(current_anim_id);
+							VADON_ASSERT(anim_component->anim_handle.is_valid() == true, "Failed to load entity animation!");
+
+							entity_animation->animation_handles.push_back(current_anim_handle);
 						}
 					}
-					else if (current_channel.tag == "opacity")
+				}
+
+				if (anim_component->anim_handle.is_valid() == true)
+				{
+					const Vadon::Model::EntityAnimation* entity_animation = resource_system.get_resource(anim_component->anim_handle);
+					if (anim_component->player.get_animation().is_valid() == false)
 					{
-						auto render_component = anim_it.get_component<RenderComponent>();
-						if (render_component.is_valid() == true)
+						// Default to the first animation
+						anim_component->player.set_animation(engine_core, entity_animation->animation_handles.front());
+						anim_component->player.reset();
+					}
+
+					anim_component->player.update(engine_core, view_delta_time);
+
+					const Vadon::Model::AnimationID& anim_id = entity_animation->animations.front();
+
+					const Vadon::Model::AnimationSample anim_sample = anim_component->player.get_sample();
+
+					for (const Vadon::Model::AnimationChannelSample& current_channel : anim_sample.channels)
+					{
+						for (const Vadon::Model::EntityAnimationEntry& entity_anim_entry : entity_animation->entries)
 						{
-							Vadon::Math::ColorVector color_vec = Vadon::Math::ColorRGBA::to_rgba_vector(render_component->color);
-							color_vec.a = std::get<float>(current_channel.value);
+							if (entity_anim_entry.animation != anim_id)
+							{
+								continue;
+							}
+							if (entity_anim_entry.channel != current_channel.id)
+							{
+								continue;
+							}
 
-							render_component->color = Vadon::Math::ColorRGBA::from_rgba_vector(color_vec);
+							const Vadon::ECS::EntityHandle target_entity = find_entity_in_scene(ecs_world, animation_it.get_entity(), entity_anim_entry.entity);
+							if (target_entity.is_valid() == false)
+							{
+								// TODO: warning/error?
+								continue;
+							}
 
-							update_entity_draw_data(ecs_world, anim_it.get_entity());
+							const Vadon::Utilities::TypeID component_type_id = Vadon::Utilities::TypeRegistry::get_type_id(entity_anim_entry.component);
+							Vadon::ECS::ComponentHandle component = component_manager.get_component(target_entity, component_type_id);
+
+							if (component.is_valid() == false)
+							{
+								// TODO: warning/error?
+								continue;
+							}
+
+							Vadon::Utilities::TypeRegistry::set_property(component.get_raw(), component_type_id, entity_anim_entry.property, current_channel.value);
+							break;
 						}
 					}
+
+					// Set entity as dirty to ensure its view state is updated
+					// FIXME: do this in a more targeted way to ensure we only update what is needed!
+					component_manager.set_entity_tag<EntityDirtyTag>(animation_it.get_entity(), true);
 				}
 			}
 		}
@@ -371,11 +507,13 @@ namespace VadonDemo::View
 
 		Vadon::Render::Canvas::CommandBuffer& command_buffer = canvas_system.get_batch_command_buffer(shape->batch);
 
+		Vadon::Render::Canvas::RenderState render_state = {};
+		render_state.alpha_blend = false;
+
 		if (color_has_transparency(shape->color) == true)
 		{
 			// Make sure batch sets render state for alpha blend
-			Vadon::Render::Canvas::RenderState alpha_blend_state = { .alpha_blend = true };
-			command_buffer.set_render_state(alpha_blend_state);
+			render_state.alpha_blend = true;
 		}
 
 		shape->batch_range.offset = static_cast<int32_t>(command_buffer.get_size());
@@ -394,6 +532,8 @@ namespace VadonDemo::View
 			triangle.points[2].position = Vadon::Math::Vector2{ -0.5f, -0.5f } * shape->radius;
 			triangle.points[2].color = shape->color;
 
+			triangle.render_state = render_state;
+
 			command_buffer.draw_triangle(triangle);
 			shape->batch_range.count = 1;
 		}
@@ -401,6 +541,8 @@ namespace VadonDemo::View
 		case ShapeType::RECTANGLE:
 		{
 			Vadon::Render::Canvas::Rectangle box_rectangle;
+			box_rectangle.render_state = render_state;
+
 			box_rectangle.color = shape->color;
 			box_rectangle.dimensions.size = Vadon::Math::Vector2{ 1.0f, 1.0f } * shape->radius;
 			box_rectangle.filled = true;
@@ -412,6 +554,8 @@ namespace VadonDemo::View
 		case ShapeType::DIAMOND:
 		{
 			Vadon::Render::Canvas::Triangle diamond_half_triangle;
+			diamond_half_triangle.render_state = render_state;
+
 			diamond_half_triangle.points[0].position = Vadon::Math::Vector2{ 0, 1.0f } * shape->radius;
 			diamond_half_triangle.points[1].position = Vadon::Math::Vector2{ 1.0f, 0 } * shape->radius;
 			diamond_half_triangle.points[2].position = Vadon::Math::Vector2{ -1.0f, 0 } * shape->radius;
@@ -434,6 +578,8 @@ namespace VadonDemo::View
 		case ShapeType::CIRCLE:
 		{
 			Vadon::Render::Canvas::Circle circle;
+			circle.render_state = render_state;
+
 			circle.position = { 0, 0 };
 			circle.radius = 0.5f * shape->radius;
 			circle.color = shape->color;
@@ -478,8 +624,8 @@ namespace VadonDemo::View
 		canvas_sprite.dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.uv_dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.color = Vadon::Math::Color_White;
+		canvas_sprite.texture = sprite_texture->texture;
 
-		command_buffer.set_texture(Vadon::Render::Canvas::Texture{ .srv = sprite_texture->texture_srv });
 		command_buffer.draw_sprite(canvas_sprite);
 	}
 
@@ -572,11 +718,12 @@ namespace VadonDemo::View
 		
 		const Vadon::Math::ColorRGBA custom_color = Vadon::Math::ColorRGBA::multiply_colors(shape->color, view_render_component->color);
 
+		Vadon::Render::Canvas::RenderState render_state = {};
+		render_state.alpha_blend = false;
+
 		if (color_has_transparency(custom_color) == true)
 		{
-			// Make sure item sets render state for alpha blend
-			Vadon::Render::Canvas::RenderState alpha_blend_state = { .alpha_blend = true };
-			command_buffer.set_render_state(alpha_blend_state);
+			render_state.alpha_blend = true;
 		}
 
 		switch (Vadon::Utilities::to_enum<ShapeType>(shape->type))
@@ -584,6 +731,8 @@ namespace VadonDemo::View
 		case ShapeType::TRIANGLE:
 		{
 			Vadon::Render::Canvas::Triangle triangle;
+			triangle.render_state = render_state;
+
 			triangle.points[0].position = Vadon::Math::Vector2{ 0, 0.5f } * shape->radius;
 			triangle.points[0].color = custom_color;
 
@@ -599,6 +748,8 @@ namespace VadonDemo::View
 		case ShapeType::RECTANGLE:
 		{
 			Vadon::Render::Canvas::Rectangle box_rectangle;
+			box_rectangle.render_state = render_state;
+
 			box_rectangle.color = custom_color;
 			box_rectangle.dimensions.size = Vadon::Math::Vector2{ 1.0f, 1.0f } *shape->radius;
 			box_rectangle.filled = true;
@@ -609,6 +760,8 @@ namespace VadonDemo::View
 		case ShapeType::DIAMOND:
 		{
 			Vadon::Render::Canvas::Triangle diamond_half_triangle;
+			diamond_half_triangle.render_state = render_state;
+
 			diamond_half_triangle.points[0].position = Vadon::Math::Vector2{ 0, 1.0f } *shape->radius;
 			diamond_half_triangle.points[1].position = Vadon::Math::Vector2{ 1.0f, 0 } *shape->radius;
 			diamond_half_triangle.points[2].position = Vadon::Math::Vector2{ -1.0f, 0 } *shape->radius;
@@ -630,6 +783,8 @@ namespace VadonDemo::View
 		case ShapeType::CIRCLE:
 		{
 			Vadon::Render::Canvas::Circle circle;
+			circle.render_state = render_state;
+
 			circle.position = { 0, 0 };
 			circle.radius = 0.5f * shape->radius;
 			circle.color = custom_color;
@@ -664,19 +819,22 @@ namespace VadonDemo::View
 
 		const Vadon::Math::ColorRGBA custom_color = Vadon::Math::ColorRGBA::multiply_colors(Vadon::Math::Color_White, view_render_component->color);
 
+		Vadon::Render::Canvas::RenderState render_state = {};
+		render_state.alpha_blend = false;
+
 		if (color_has_transparency(custom_color) == true)
 		{
-			// Make sure item sets render state for alpha blend
-			Vadon::Render::Canvas::RenderState alpha_blend_state = { .alpha_blend = true };
-			command_buffer.set_render_state(alpha_blend_state);
+			render_state.alpha_blend = true;
 		}
 
 		Vadon::Render::Canvas::Sprite canvas_sprite;
+		canvas_sprite.render_state = render_state;
+
 		canvas_sprite.dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.uv_dimensions.size = Vadon::Math::Vector2_One;
 		canvas_sprite.color = custom_color;
+		canvas_sprite.texture = sprite_texture->texture;
 
-		command_buffer.set_texture(Vadon::Render::Canvas::Texture{ .srv = sprite_texture->texture_srv });
 		command_buffer.draw_sprite(canvas_sprite);
 	}
 }

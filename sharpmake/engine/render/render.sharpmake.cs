@@ -28,6 +28,7 @@ namespace Vadon.Engine
             
             conf.AddPublicDependency<Common>(target);
             conf.AddPublicDependency<ThirdParty.FreeType>(target);
+            conf.AddPublicDependency<ThirdParty.MSDFGen>(target);
 
             AddShaderCompileStep(conf, target, $"{SourceRootPath}/Vadon/Private/Render/Canvas/Shader.hlsl", ShaderTarget.Vertex, "vs_main", "Vadon::Private::Render::Canvas::ShaderVS", ShaderExportType.CPP);
             AddShaderCompileStep(conf, target, $"{SourceRootPath}/Vadon/Private/Render/Canvas/Shader.hlsl", ShaderTarget.Pixel, "ps_main", "Vadon::Private::Render::Canvas::ShaderPS", ShaderExportType.CPP);

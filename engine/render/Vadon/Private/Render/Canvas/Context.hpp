@@ -4,7 +4,6 @@
 namespace Vadon::Private::Render::Canvas
 {
 	using Camera = Vadon::Render::Canvas::Camera;
-	using Viewport = Vadon::Render::Canvas::Viewport;
 	using RenderContext = Vadon::Render::Canvas::RenderContext;
 }
 #endif

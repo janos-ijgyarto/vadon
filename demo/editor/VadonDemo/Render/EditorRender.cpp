@@ -8,18 +8,35 @@
 
 #include <Vadon/ECS/World/World.hpp>
 
+#include <Vadon/Model/Resource/ResourceSystem.hpp>
+
 #include <Vadon/Render/Canvas/CanvasSystem.hpp>
 #include <Vadon/Render/Canvas/CommandBuffer.hpp>
 
+#include <Vadon/Render/Frame/CommandBuffer.hpp>
+#include <Vadon/Render/Frame/Draw.hpp>
 #include <Vadon/Render/Frame/FrameSystem.hpp>
-#include <Vadon/Render/GraphicsAPI/RenderTarget/RenderTargetSystem.hpp>
 
-#include <Vadon/Model/Resource/ResourceSystem.hpp>
+#include <Vadon/Render/RHI/RHISystem.hpp>
+#include <Vadon/Render/RHI/Device/Device.hpp>
 
 #include <Vadon/Foundation/Editor/Network/Message/Message.hpp>
 #include <Vadon/Foundation/Editor/Network/Message/Platform.hpp>
 
 #include <numbers>
+
+namespace
+{
+    constexpr ::Vadon::Foundation::UUID c_main_render_graph_uuid = Vadon::Utilities::UUIDLiteral("033d1d47-74fb-494a-aee6-58cb1ed876a4").result;
+    
+    constexpr ::Vadon::Foundation::UUID c_main_rt_uuid = Vadon::Utilities::UUIDLiteral("ba49c71a-d091-4886-ab2e-747d6511009e").result;
+    constexpr ::Vadon::Foundation::UUID c_window_back_buffer_uuid = Vadon::Utilities::UUIDLiteral("6f0aa8d0-aaf1-428c-b8a7-d8ead7a83f63").result;
+
+    constexpr ::Vadon::Foundation::UUID c_clear_pass_uuid = Vadon::Utilities::UUIDLiteral("ae4696f8-8136-41c6-ad7b-7a85aa0895c8").result;
+    constexpr ::Vadon::Foundation::UUID c_canvas_pass_uuid = Vadon::Utilities::UUIDLiteral("10751914-d791-4e8a-a620-28884ec57f4c").result;
+    constexpr ::Vadon::Foundation::UUID c_copy_main_rt_pass_uuid = Vadon::Utilities::UUIDLiteral("30c4536e-ebd1-4d91-b0b3-549c20656107").result;
+    constexpr ::Vadon::Foundation::UUID c_dev_gui_pass_uuid = Vadon::Utilities::UUIDLiteral("9b9c5e79-5b6c-4539-be57-ebc3dde62416").result;
+}
 
 namespace VadonDemo::Render
 {
@@ -40,10 +57,16 @@ namespace VadonDemo::Render
 
             // Set up viewport based on main window
             {
-                Vadon::Render::RenderTargetSystem& rt_system = engine_core.get_system<Vadon::Render::RenderTargetSystem>();
+                Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+                const Vadon::Render::RHI::TextureDescription main_rt_desc = rhi_device.get_texture_description(m_main_render_target);
 
                 Vadon::Render::Canvas::Viewport canvas_viewport;
-                canvas_viewport.render_target = rt_system.get_window_back_buffer_view(m_render_window);
+                canvas_viewport.target = m_main_render_target;
+                canvas_viewport.viewport_params.rectangle = {
+                    .position = { 0, 0 },
+                    .size = { main_rt_desc.width, main_rt_desc.height }
+                };
+                canvas_viewport.viewport_params.depth_min_max = { 0, 1 };
 
                 render_context.viewports.push_back(canvas_viewport);
             }
@@ -129,49 +152,101 @@ namespace VadonDemo::Render
 
     bool EditorRender::initialize()
     {
-        // NOTE: can only initialize after render window becomes available!
-        // TODO: anything else?
+        Vadon::Render::RHI::Device& rhi_device = m_editor.get_engine_core().get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
+        {
+            Vadon::Render::RHI::TextureDescription main_rt_desc = {};
+            main_rt_desc.type = Vadon::Render::RHI::TextureType::TEXTURE_2D;
+            main_rt_desc.format = Vadon::Render::RHI::Format::RGBA8_UNORM;
+            main_rt_desc.usage = Vadon::Render::RHI::TextureUsage::SHADER_RESOURCE | Vadon::Render::RHI::TextureUsage::RENDER_TARGET;
+            main_rt_desc.width = 1024;
+            main_rt_desc.height = 768;
+            main_rt_desc.depth = 1;
+            main_rt_desc.mip_count = 1;
+            main_rt_desc.layer_count = 1;
+            main_rt_desc.sample_count = 1;
+
+            m_main_render_target = rhi_device.create_texture(main_rt_desc);
+            VADON_ASSERT(m_main_render_target.is_valid() == true, "Failed to create main RT!");
+        }
+
+        if (init_frame_graph() == false)
+        {
+            return false;
+        }
+
+        const Vadon::Render::RHI::QueueHandle graphics_queue = rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0);
+
+        for (size_t frame_index = 0; frame_index < m_frame_data.frames.size(); ++frame_index)
+        {
+            RHIFrame& current_frame = m_frame_data.frames[frame_index];
+            current_frame.command_allocator = rhi_device.create_command_allocator(graphics_queue);
+            current_frame.command_list = rhi_device.create_command_list(current_frame.command_allocator);
+        }
+
+        {
+            Vadon::Render::RHI::FenceDescription frame_fence_desc = {};
+            m_frame_data.frame_fence = rhi_device.create_fence(frame_fence_desc);
+        }
+
         return true;
     }
 
     bool EditorRender::init_frame_graph()
     {
-        // FIXME: should not have a fixed frame graph, instead process active viewports and render tasks
-        Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
+        // TODO: find way to have more dynamic frame graph?
+        Vadon::Render::FrameGraphInfo graph_info = {};
+        graph_info.label = "Main Render Graph";
+        graph_info.uuid = c_main_render_graph_uuid;
 
-        // Draw to the main window
-        // FIXME: draw to separate RT and copy to back buffer at the end!		
-        Vadon::Render::RenderTargetSystem& rt_system = engine_core.get_system<Vadon::Render::RenderTargetSystem>();
-        const Vadon::Render::RTVHandle main_window_target = rt_system.get_window_back_buffer_view(m_render_window);
+        Vadon::Render::FrameSystem& frame_system = m_editor.get_engine_core().get_system<Vadon::Render::FrameSystem>();
+        m_frame_graph = frame_system.create_graph(graph_info);
 
-        // Create frame graph
-        // FIXME: make this even more flexible, maybe even possible to set purely from data (so model doesn't even reference systems explicitly)
-        Vadon::Render::FrameGraphInfo frame_graph_info;
-        frame_graph_info.targets.emplace_back("main_window");
-
-        // Start with a pass that clears everything and sets shared state
-        constexpr const char* clear_pass_target = "main_window_cleared";
         {
-            Vadon::Render::RenderPass& clear_pass = frame_graph_info.passes.emplace_back();
-            clear_pass.name = "Clear";
+            Vadon::Render::FrameResource main_rt_resource = {};
+            main_rt_resource.texture = m_main_render_target;
+            main_rt_resource.uuid = c_main_rt_uuid;
 
-            clear_pass.targets.emplace_back("main_window", clear_pass_target);
-            clear_pass.execution = [this, main_window_target, &rt_system]()
-                {
-                    rt_system.clear_target(main_window_target, Vadon::Math::Vector4(0.0f, 0.0f, 0.0f, 1.0f));
-                    rt_system.set_target(main_window_target, Vadon::Render::DSVHandle());
-                };
+            frame_system.add_graph_resource(m_frame_graph, main_rt_resource);
         }
 
-        // Canvas
-        constexpr const char* canvas_pass_target = "main_window_canvas";
+        // NOTE: adding just a placeholder resource for now, will update handle per-frame
         {
-            Vadon::Render::RenderPass& canvas_pass = frame_graph_info.passes.emplace_back();
-            canvas_pass.name = "Canvas";
+            Vadon::Render::FrameResource window_back_buffer_resource = {};
+            window_back_buffer_resource.uuid = c_window_back_buffer_uuid;
 
-            canvas_pass.targets.emplace_back(clear_pass_target, canvas_pass_target);
+            frame_system.add_graph_resource(m_frame_graph, window_back_buffer_resource);
+        }
 
-            canvas_pass.execution = [this]()
+        {
+            Vadon::Render::RenderPass clear_pass = {};
+            clear_pass.uuid = c_clear_pass_uuid;
+            clear_pass.targets.push_back(c_main_rt_uuid);
+            clear_pass.targets.push_back(c_window_back_buffer_uuid);
+            clear_pass.execution = [this](Vadon::Render::CommandBuffer& command_buffer)
+                {
+                    Vadon::Render::RHI::ClearTargetDescription clear_desc = {};
+                    clear_desc.value.color = Vadon::Math::Color_Black;
+                    clear_desc.planes = Vadon::Render::RHI::PlaneFlags::COLOR;
+                    clear_desc.target_index = 0;
+
+                    Vadon::Render::RHI::ClearTargetDescription rt_clear_descs[2];
+                    rt_clear_descs[0] = clear_desc;
+
+                    clear_desc.target_index = 1;
+                    rt_clear_descs[1] = clear_desc;
+
+                    command_buffer.clear_targets(rt_clear_descs, {});
+                };
+
+            frame_system.add_graph_render_pass(m_frame_graph, clear_pass);
+        }
+
+        {
+            Vadon::Render::CustomPass canvas_pass = {};
+            canvas_pass.uuid = c_canvas_pass_uuid;
+            canvas_pass.parent_uuid = c_clear_pass_uuid;
+            canvas_pass.execution = [this](Vadon::Render::CommandBuffer& command_buffer)
                 {
                     if (m_editor.get_view().get_active_scene() == nullptr)
                     {
@@ -188,16 +263,22 @@ namespace VadonDemo::Render
                     Vadon::Render::Canvas::RenderContext render_context;
                     Render& common_render = m_editor.get_core().get_render();
                     {
-
                         const Vadon::Render::Canvas::RenderContext& active_render_context = common_render.get_context(active_context);
                         render_context = active_render_context;
                     }
 
                     // Update viewport and camera rectangle
-                    {                     
-                        const Platform::EditorPlatform& platform = m_editor.get_platform();
-                        render_context.camera.view_rectangle.size = platform.get_window().size;
-                        render_context.viewports.back().render_viewport.dimensions.size = platform.get_window().size;
+                    // FIXME: could set this just once?
+                    {
+                        Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
+                        Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
+                        const Vadon::Render::RHI::TextureDescription main_rt_desc = rhi_device.get_texture_description(m_main_render_target);
+
+                        render_context.camera.view_rectangle.size.x = main_rt_desc.width;
+                        render_context.camera.view_rectangle.size.y = main_rt_desc.height;
+
+                        render_context.viewports.back().viewport_params.rectangle.size = render_context.camera.view_rectangle.size;
 
                         render_context.layers.push_back(m_editor_layer);
                     }
@@ -220,12 +301,74 @@ namespace VadonDemo::Render
                     }
 
                     Vadon::Render::Canvas::CanvasSystem& canvas_system = m_editor.get_engine_core().get_system<Vadon::Render::Canvas::CanvasSystem>();
-                    canvas_system.render(render_context);
+                    canvas_system.render(render_context, command_buffer);
                 };
+
+            frame_system.add_graph_custom_pass(m_frame_graph, canvas_pass);
         }
 
-        Vadon::Render::FrameSystem& frame_system = m_editor.get_engine_core().get_system<Vadon::Render::FrameSystem>();
-        m_frame_graph = frame_system.create_graph(frame_graph_info);
+        {
+            Vadon::Render::RenderPass copy_main_rt_pass = {};
+            copy_main_rt_pass.uuid = c_copy_main_rt_pass_uuid;
+            copy_main_rt_pass.parent_uuid = c_canvas_pass_uuid;
+            copy_main_rt_pass.resources.push_back(c_main_rt_uuid);
+            copy_main_rt_pass.targets.push_back(c_window_back_buffer_uuid);
+            copy_main_rt_pass.execution = [this](Vadon::Render::CommandBuffer& command_buffer)
+                {
+                    Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
+                    Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
+                    const Vadon::Render::RHI::WindowDescription window_desc = rhi_device.get_window_description(m_render_window);
+                    const Vadon::Render::RHI::TextureDescription main_rt_desc = rhi_device.get_texture_description(m_main_render_target);
+
+                    const Vadon::Math::Vector2 main_rt_dims = Vadon::Math::Vector2{ main_rt_desc.width, main_rt_desc.height };
+                    const Vadon::Math::Vector2 window_dims = Vadon::Math::Vector2{ window_desc.width, window_desc.height };
+
+                    const Vadon::Math::Vector2 window_main_rt_scale = window_dims / main_rt_dims;
+                    const float viewport_scale = std::max(1.0f, std::min(window_main_rt_scale.x, window_main_rt_scale.y));
+
+                    Vadon::Render::Viewport viewport;
+                    viewport.rectangle.size = main_rt_dims * viewport_scale;
+                    viewport.rectangle.position = (window_dims - viewport.rectangle.size) * 0.5f;
+
+                    command_buffer.set_viewports({ &viewport, 1 });
+
+                    Vadon::Render::ScissorRectangle scissor;
+                    scissor.position = { 0, 0 };
+                    scissor.size = window_dims;
+
+                    command_buffer.set_scissors({ &scissor, 1 });
+
+                    const Render& common_render = m_editor.get_core().get_render();
+                    const FullscreenCopyRootConstants root_constants = common_render.get_copy_root_constants(m_main_render_target);
+
+                    Vadon::Render::DrawCommand draw_command = {};
+                    draw_command.base_index = 0;
+                    draw_command.index_count = 0;
+                    draw_command.base_instance = 0;
+                    draw_command.instance_count = 1;
+                    draw_command.base_vertex = 0;
+                    draw_command.vertex_count = 3;
+                    draw_command.root_constants = command_buffer.allocate_data(&root_constants, sizeof(FullscreenCopyRootConstants));
+                    draw_command.shader = m_editor.get_core().get_render().get_copy_shader();
+
+                    command_buffer.draw_command(draw_command);
+                };
+
+            frame_system.add_graph_render_pass(m_frame_graph, copy_main_rt_pass);
+        }
+
+        {
+            Vadon::Render::CustomPass dev_gui_pass = {};
+            dev_gui_pass.uuid = c_dev_gui_pass_uuid;
+            dev_gui_pass.parent_uuid = c_copy_main_rt_pass_uuid;
+            dev_gui_pass.execution = [this](Vadon::Render::CommandBuffer& /*command_buffer*/)
+                {
+                    // TODO: dev gui!
+                };
+
+            frame_system.add_graph_custom_pass(m_frame_graph, dev_gui_pass);
+        }
 
         if (m_frame_graph.is_valid() == false)
         {
@@ -248,22 +391,22 @@ namespace VadonDemo::Render
             {
             case ::Vadon::Foundation::EditorPlatformMessageType::MANAGER_WINDOW_REQUEST:
             {
+                Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
+                Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
+
                 const ::Vadon::Foundation::EditorPlatformManagerWindowRequest* window_request = reinterpret_cast<const ::Vadon::Foundation::EditorPlatformManagerWindowRequest*>(message_data);
 
                 // TODO: use ID to make sure this response was for us!
-                Vadon::Render::WindowInfo render_window_info;
-                render_window_info.platform_handle = window_request->handle;
-                render_window_info.format = Vadon::Render::GraphicsAPIDataFormat::B8G8R8A8_UNORM;
+                Vadon::Render::RHI::WindowDescription render_window_desc = {};
+                render_window_desc.platform_handle = window_request->handle;
+                render_window_desc.queue = rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0);
+                // FIXME: get starting dimensions?
+                render_window_desc.width = 1024;
+                render_window_desc.height = 768;
+                render_window_desc.format = Vadon::Render::RHI::WindowFormat::DEFAULT;
 
-                Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
-
-                Vadon::Render::RenderTargetSystem& rt_system = engine_core.get_system<Vadon::Render::RenderTargetSystem>();
-                m_render_window = rt_system.create_window(render_window_info);
-
+                m_render_window = rhi_device.create_window(render_window_desc);
                 VADON_ASSERT(m_render_window.is_valid() == true, "Failed to create window!");
-
-                // Now we can initialize the frame graph
-                init_frame_graph();
             }
             break;
             case ::Vadon::Foundation::EditorPlatformMessageType::PLATFORM_EVENT:
@@ -284,10 +427,12 @@ namespace VadonDemo::Render
                         if (m_render_window.is_valid() == true)
                         {
                             Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
-                            Vadon::Render::RenderTargetSystem& rt_system = engine_core.get_system<Vadon::Render::RenderTargetSystem>();
+                            Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
 
-                            Vadon::Math::Vector2i window_size = { window_event->data1, window_event->data2 };
-                            rt_system.resize_window(m_render_window, window_size);
+                            const uint16_t new_width = static_cast<uint16_t>(window_event->data1);
+                            const uint16_t new_height = static_cast<uint16_t>(window_event->data2);
+
+                            rhi_device.resize_window(m_render_window, new_width, new_height);
                         }
                     }
                     break;
@@ -375,7 +520,7 @@ namespace VadonDemo::Render
 
                         // First unload the old texture
                         VadonDemo::Render::Render& common_render = m_editor.get_core().get_render();
-                        common_render.unload_texture_resource(texture_id);
+                        common_render.unload_texture_resource(texture_id, m_frame_data.frame_counter);
 
                         Vadon::Render::Canvas::CanvasSystem& canvas_system = engine_core.get_system<Vadon::Render::Canvas::CanvasSystem>();
 
@@ -434,6 +579,10 @@ namespace VadonDemo::Render
 
     void EditorRender::update()
     {
+        // Update common render system
+        VadonDemo::Render::Render& common_render = m_editor.get_core().get_render();
+        common_render.update(m_frame_data.frame_counter);
+
         // Execute the frame graph
         Vadon::Core::EngineCoreInterface& engine_core = m_editor.get_engine_core();
 
@@ -443,12 +592,107 @@ namespace VadonDemo::Render
             return;
         }
 
+        Vadon::Render::RHI::Device& rhi_device = engine_core.get_system<Vadon::Render::RHI::RHISystem>().get_device();
         Vadon::Render::FrameSystem& frame_system = engine_core.get_system<Vadon::Render::FrameSystem>();
-        frame_system.execute_graph(m_frame_graph);
+
+        const uint64_t queued_frame_index = m_frame_data.frame_counter % m_frame_data.get_queued_frame_count();
+        const RHIFrame& queued_frame = m_frame_data.frames[queued_frame_index];
+
+        // Wait for the fence in case we have the max number of frames in-flight, then reset command allocator
+        rhi_device.wait_fence(m_frame_data.frame_fence, m_frame_data.frame_counter >= m_frame_data.get_queued_frame_count() ? 1 + m_frame_data.frame_counter - m_frame_data.get_queued_frame_count() : 0);
+        rhi_device.reset_command_allocator(queued_frame.command_allocator);
+
+        Vadon::Render::RHI::CommandList* rhi_command_list = rhi_device.get_command_list(queued_frame.command_list);
+        rhi_command_list->begin();
+
+        // Get window texture, transition to RT
+        const Vadon::Render::RHI::AccessLayoutStage window_rt_state = { Vadon::Render::RHI::AccessFlags::RENDER_TARGET, Vadon::Render::RHI::ResourceLayout::RENDER_TARGET };
+        {
+            m_window_texture = rhi_device.get_window_next_texture(m_render_window, m_frame_data.frame_counter);
+
+            Vadon::Render::RHI::TextureBarrier window_texture_barrier = {};
+            window_texture_barrier.texture = m_window_texture.texture;
+            window_texture_barrier.after = { Vadon::Render::RHI::AccessFlags::RENDER_TARGET, Vadon::Render::RHI::ResourceLayout::RENDER_TARGET };
+
+            Vadon::Render::RHI::BarrierDescription window_barrier = {};
+            window_barrier.textures = { &window_texture_barrier, 1 };
+
+            rhi_command_list->barrier(window_barrier);
+
+            // Also update the texture state so the barrier tracking works correctly
+            Vadon::Render::RHI::TextureSubresourceStateUpdate state_update = {};
+            state_update.state = window_rt_state;
+            rhi_device.set_texture_subresource_states(m_window_texture.texture, state_update);
+        }
+
+        Vadon::Render::CommandBuffer* command_buffer = frame_system.create_command_buffer();
+
+        // Update the back buffer handle in the frame graph
+        frame_system.update_graph_texture(m_frame_graph, c_window_back_buffer_uuid, m_window_texture.texture);
+
+        // Fill command buffer via the graph
+        frame_system.execute_graph(m_frame_graph, *command_buffer);
+
+        // Fill command list from the buffer
+        command_buffer->dispatch(*rhi_command_list);
+
+        // Transition window texture to Present
+        {
+            Vadon::Render::RHI::TextureBarrier window_texture_barrier = {};
+            window_texture_barrier.texture = m_window_texture.texture;
+            window_texture_barrier.before = window_rt_state;
+            window_texture_barrier.after = { Vadon::Render::RHI::AccessFlags::NONE, Vadon::Render::RHI::ResourceLayout::PRESENT, Vadon::Render::RHI::PipelineStageFlags::NONE };
+
+            Vadon::Render::RHI::BarrierDescription window_barrier = {};
+            window_barrier.textures = { &window_texture_barrier, 1 };
+
+            rhi_command_list->barrier(window_barrier);
+
+            // Also update the texture state so the barrier tracking works correctly
+            Vadon::Render::RHI::TextureSubresourceStateUpdate state_update = {};
+            state_update.state = window_texture_barrier.after;
+            rhi_device.set_texture_subresource_states(m_window_texture.texture, state_update);
+        }
+
+        rhi_command_list->end();
+
+        // Submit the RHI command list
+        Vadon::Render::RHI::QueueHandle graphics_queue = rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0);
+        {
+            Vadon::Render::RHI::FenceSubmitDescription texture_acquired_fence = {};
+            texture_acquired_fence.fence = m_window_texture.acquire_semaphore;
+            texture_acquired_fence.stages = Vadon::Render::RHI::PipelineStageFlags::RENDER_TARGET;
+
+            Vadon::Render::RHI::FenceSubmitDescription rendering_finished_fence = {};
+            rendering_finished_fence.fence = m_window_texture.release_semaphore;
+
+            Vadon::Render::RHI::QueueSubmitDescription submit_desc = {};
+            submit_desc.wait_fences = { &texture_acquired_fence, 1 };
+            submit_desc.command_lists = { &queued_frame.command_list, 1 };
+            submit_desc.signal_fences = { &rendering_finished_fence, 1 };
+
+            rhi_device.queue_submit(graphics_queue, submit_desc);
+        }
 
         // Present to the main window
-        Vadon::Render::RenderTargetSystem& rt_system = engine_core.get_system<Vadon::Render::RenderTargetSystem>();
-        rt_system.update_window(Vadon::Render::WindowUpdateInfo{ .window = m_render_window });
+        rhi_device.present_window(m_render_window, m_window_texture);
+
+        // After present, signal the frame fence
+        {
+            Vadon::Render::RHI::FenceSubmitDescription signal_fence = {};
+            signal_fence.fence = m_frame_data.frame_fence;
+            signal_fence.value = 1 + m_frame_data.frame_counter;
+
+            Vadon::Render::RHI::QueueSubmitDescription submit_desc = {};
+            submit_desc.signal_fences = { &signal_fence, 1 };
+
+            rhi_device.queue_submit(graphics_queue, submit_desc);
+        }
+
+        rhi_device.return_command_list(rhi_command_list);
+
+        delete command_buffer;
+        ++m_frame_data.frame_counter;
     }
 
     void EditorRender::update_entity(Vadon::ECS::EntityHandle entity)
@@ -474,7 +718,6 @@ namespace VadonDemo::Render
             // Reset rect to make sure we redraw next frame
             sprite_component->reset_rect();
         }
-
         
         auto fullscreen_effect_component = component_manager.get_component<FullscreenEffectComponent>(entity);
         if (fullscreen_effect_component.is_valid() == true)
@@ -562,7 +805,7 @@ namespace VadonDemo::Render
             const Vadon::Math::Vector2& viewport_size = m_editor.get_core().get_global_config().viewport_size;
 
             Vadon::Render::Canvas::Rectangle viewport_rectangle;
-            viewport_rectangle.color = Vadon::Render::ColorRGBA::from_rgba_vector(Vadon::Math::ColorVector{ 0.0f, 0.0f, 1.0f, 1.0f });
+            viewport_rectangle.color = Vadon::Math::ColorRGBA::from_rgba_vector(Vadon::Math::ColorVector{ 0.0f, 0.0f, 1.0f, 1.0f });
             viewport_rectangle.dimensions.size = viewport_size;
             viewport_rectangle.thickness = 1.0f;
             viewport_rectangle.filled = false;

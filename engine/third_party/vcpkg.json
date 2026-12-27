@@ -15,8 +15,17 @@
       "name": "glm",
       "host": true
     },
+	{
+      "name": "msdfgen",
+      "host": true,
+	  "default-features": false
+    },
     {
       "name": "nlohmann-json",
+      "host": true
+    },
+    {
+      "name": "nri",
       "host": true
     },
     {
@@ -24,7 +33,12 @@
       "host": true
     }
   ],
-  "builtin-baseline": "a1cae005c39be7b18ba319fced856b68d7276271",
+  "configuration": {
+    "overlay-ports": [
+      "./nri"
+    ]
+  },
+  "builtin-baseline": "86ca3afa1af6ac43be1ecebd4245aa129a82b278",
   "overrides": [
     {
       "name": "concurrentqueue",
@@ -38,9 +52,17 @@
       "name": "glm",
       "version": "1.0.3"
     },
+	{
+      "name": "msdfgen",
+      "version": "1.13.1#0"
+    },
     {
       "name": "nlohmann-json",
       "version": "3.11.2"
+    },
+    {
+      "name": "nri",
+      "version": "1.9.1"
     },
     {
       "name": "simdjson",

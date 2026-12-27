@@ -91,7 +91,6 @@ namespace Vadon.Utilities
 
         public static string FastBuildPath { get; private set; }
 
-        public static string VcpkgPath { get; private set; }
         public static string ThirdPartyInstallPath { get; private set; }
 
         public static string QtPath { get; private set; }
@@ -131,15 +130,8 @@ namespace Vadon.Utilities
             FastBuildPath = path;
         }
 
-        [CommandLine.Option("vadonVcpkgPath",
-        @"Path to vcpkg root to manage dependencies: ex: /vadonVcpkgPath(""path/to/vcpkg"")")]
-        public static void CommandLineVcpkgPath(string path)
-        {
-            VcpkgPath = path;
-        }
-
         [CommandLine.Option("vadonThirdPartyInstallPath",
-        @"Path where vcpkg can install dependencies: ex: /vadonThirdPartyInstallPath(""path/to/third/party/install"")")]
+        @"Path where third party dependencies are installed: ex: /vadonThirdPartyInstallPath(""path/to/third/party/install"")")]
         public static void CommandLineThirdPartyInstallPath(string path)
         {
             ThirdPartyInstallPath = path;
@@ -192,12 +184,6 @@ namespace Vadon.Utilities
             }
             // TODO: confirm that FASTBuild is at the path
 
-            if(string.IsNullOrEmpty(VcpkgPath))
-            {
-                throw new Sharpmake.Error("Must set valid vcpkg path!");
-            }
-            // TODO: confirm that vcpkg is at the path
-
             if (string.IsNullOrEmpty(QtPath))
             {
                 throw new Sharpmake.Error("Must set valid Qt path!");
@@ -228,7 +214,6 @@ namespace Vadon.Utilities
             {
                 System.IO.Directory.CreateDirectory(GeneratorOutputPath);
                 System.IO.Directory.CreateDirectory(BuildPath);
-                System.IO.Directory.CreateDirectory(ThirdPartyInstallPath);
             }
             catch(System.Exception e)
             {

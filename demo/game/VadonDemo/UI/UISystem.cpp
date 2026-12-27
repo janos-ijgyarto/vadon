@@ -396,7 +396,13 @@ namespace VadonDemo::UI
 		VadonApp::Core::Application& engine_app = m_game_core.get_engine_app();
 		VadonApp::UI::Developer::GUISystem& dev_gui = engine_app.get_system<VadonApp::UI::Developer::GUISystem>();
 
-		dev_gui.start_frame();
+		// NOTE: just gather directly from the platform interface
+		VadonApp::UI::Developer::GUIPlatformState gui_platform_state = dev_gui.gather_platform_interface_state();
+		gui_platform_state.events = engine_app.get_system<VadonApp::Platform::PlatformInterface>().poll_events();
+
+		dev_gui.start_frame(gui_platform_state);
+
+		dev_gui.apply_platform_interface_feedback(dev_gui.get_platform_feedback());
 
 		// Draw console first
 		m_logger->draw_console(dev_gui);

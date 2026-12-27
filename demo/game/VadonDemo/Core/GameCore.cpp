@@ -408,6 +408,12 @@ namespace VadonDemo::Core
 
 			// TODO: use command line to set up configs!
 			Vadon::Core::CoreConfiguration engine_config;
+			
+			{
+				std::filesystem::path exe_path = m_engine_core->get_system<Vadon::Core::FileSystem>().get_executable_path();
+				engine_config.common_config.render_config.plugin_base_path = exe_path.parent_path().string();
+			}
+
 			if (m_engine_core->initialize(engine_config) == false)
 			{
 				Vadon::Core::Logger::log_error("Failed to initialize engine core!\n");
@@ -452,13 +458,6 @@ namespace VadonDemo::Core
 			}
 
 			if (m_render_system.initialize() == false)
-			{
-				return false;
-			}
-
-			// FIXME: at the moment this has to be done as a separate, bespoke step
-			// Should replace with actual configurable viewports!
-			if (m_render_system.init_viewport() == false)
 			{
 				return false;
 			}
@@ -572,7 +571,7 @@ namespace VadonDemo::Core
 			std::filesystem::path fs_root_path = (std::filesystem::current_path().parent_path() / "data").generic_string();
 			
 			// Check command line arg, load startup project if requested
-			constexpr const char c_data_dir_arg[] = "data_dir";
+			constexpr const char c_data_dir_arg[] = "data-dir";
 			if (m_engine_app->has_command_line_arg(c_data_dir_arg) == true)
 			{
 				fs_root_path = std::filesystem::path(m_engine_app->get_command_line_arg(c_data_dir_arg)).generic_string();

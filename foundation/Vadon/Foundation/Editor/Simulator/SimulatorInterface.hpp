@@ -7,6 +7,7 @@ namespace Vadon
 	{
 		struct SimulatorToolchainConfiguration
 		{
+			const char* plugin_path;
 			const char* temp_path;
 		};
 

@@ -5,6 +5,8 @@
 #include <format>
 #include <fstream>
 
+#include <whereami++.hpp>
+
 namespace
 {
 	std::filesystem::path get_generic_path(std::string_view path)
@@ -311,6 +313,11 @@ namespace Vadon::Private::Core
 		}
 
 		return true;
+	}
+
+	std::string FileSystem::get_executable_path() const
+	{
+		return whereami::executable_path();
 	}
 
 	bool FileSystem::does_file_exist(std::string_view absolute_path) const

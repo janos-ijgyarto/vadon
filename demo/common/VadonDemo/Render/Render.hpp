@@ -6,6 +6,7 @@
 
 #include <Vadon/ECS/Component/Component.hpp>
 #include <Vadon/Render/Canvas/Context.hpp>
+#include <Vadon/Render/RHI/Resource/Sampler.hpp>
 #include <Vadon/Utilities/Container/ObjectPool/Pool.hpp>
 
 #include <unordered_map>
@@ -32,6 +33,13 @@ namespace VadonDemo::Core
 }
 namespace VadonDemo::Render
 {
+	struct alignas(16) FullscreenCopyRootConstants
+	{
+		uint32_t source_index;
+		uint32_t sampler_index;
+		uint32_t _padding[2];
+	};
+
 	class Render
 	{
 	public:
@@ -56,15 +64,26 @@ namespace VadonDemo::Render
 		VADONDEMO_API void remove_fullscreen_effect_entity(Vadon::ECS::World& ecs_world, Vadon::ECS::EntityHandle entity);
 
 		VADONDEMO_API bool init_texture_resource(TextureResourceID texture_id) const;
-		VADONDEMO_API void unload_texture_resource(TextureResourceID texture_id) const;
+		VADONDEMO_API void unload_texture_resource(TextureResourceID texture_id, uint64_t frame_index);
 
 		VADONDEMO_API bool init_shader_resource(ShaderResourceID shader_id) const;
-		VADONDEMO_API void unload_shader_resource(ShaderResourceID shader_id) const;
+		VADONDEMO_API void unload_shader_resource(ShaderResourceID shader_id);
+
+		VADONDEMO_API void update(uint64_t frame_index);
+
+		VADONDEMO_API FullscreenCopyRootConstants get_copy_root_constants(Vadon::Render::RHI::TextureHandle source_texture_handle) const;
+		Vadon::Render::RHI::GraphicsShaderHandle get_copy_shader() const { return m_fullscreen_copy_shader; }
 	private:
 		struct CanvasContextData
 		{
 			Vadon::Render::Canvas::RenderContext render_context;
 			std::unordered_map<uint64_t, CanvasLayerDefHandle> layer_definitions;
+		};
+
+		struct TextureRemoveEntry
+		{
+			uint64_t frame_index;
+			Vadon::Render::RHI::TextureHandle texture;
 		};
 
 		Render(VadonDemo::Core::Core& core);
@@ -79,6 +98,11 @@ namespace VadonDemo::Render
 		VadonDemo::Core::Core& m_core;
 
 		Vadon::Utilities::ObjectPool<CanvasContext, CanvasContextData> m_context_pool;
+
+		std::vector<TextureRemoveEntry> m_texture_remove_queue;
+
+		Vadon::Render::RHI::SamplerHandle m_fullscreen_copy_sampler;
+		Vadon::Render::RHI::GraphicsShaderHandle m_fullscreen_copy_shader;
 
 		friend Core::Core;
 	};

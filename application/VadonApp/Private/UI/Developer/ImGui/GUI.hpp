@@ -4,18 +4,17 @@
 #include <VadonApp/Private/UI/Developer/GUI.hpp>
 #include <VadonApp/Private/UI/Developer/ImGui/GUIElements.hpp>
 
-#include <VadonApp/Platform/Event/Event.hpp>
-
-#include <Vadon/Render/GraphicsAPI/Buffer/Buffer.hpp>
-#include <Vadon/Render/GraphicsAPI/Pipeline/Pipeline.hpp>
-#include <Vadon/Render/GraphicsAPI/Resource/SRV.hpp>
-#include <Vadon/Render/GraphicsAPI/Shader/Shader.hpp>
-#include <Vadon/Render/GraphicsAPI/Texture/Texture.hpp>
 namespace VadonApp::Private::UI::Developer::ImGUI
 {
 	using GUIStyle = VadonApp::UI::Developer::GUIStyle;
 
 	using GUIStyleVar = VadonApp::UI::Developer::GUIStyleVar;
+
+	using GUIPlatformParameters = VadonApp::UI::Developer::GUIPlatformParameters;
+	using GUIPlatformState = VadonApp::UI::Developer::GUIPlatformState;
+	using GUIPlatformFeedback = VadonApp::UI::Developer::GUIPlatformFeedback;
+
+	using GUIRenderContext = VadonApp::UI::Developer::GUIRenderContext;
 
 	class GUISystem final : public VadonApp::Private::UI::Developer::GUISystem
 	{
@@ -30,11 +29,17 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 		GUIStyle get_style() const override;
 
 		void set_platform_window(VadonApp::Platform::WindowHandle window_handle) override;
+		void set_platform_parameters(const GUIPlatformParameters& platform_params) override;
+		void set_clipboard_text(std::string_view text) override;
+		GUIPlatformFeedback get_platform_feedback() const override { return m_platform_feedback; }
 
-		void start_frame() override;
+		GUIPlatformState gather_platform_interface_state() override;
+		void apply_platform_interface_feedback(const GUIPlatformFeedback& feedback) override;
+
+		void start_frame(const GUIPlatformState& platform_state) override;
 		void end_frame() override;
 
-		void render() override;
+		void render(Vadon::Render::CommandBuffer& command_buffer, const GUIRenderContext& context) override;
 
 		void show_demo_window(bool* open) override;
 
@@ -164,48 +169,26 @@ namespace VadonApp::Private::UI::Developer::ImGUI
 			int mouse_buttons_down = 0;
 			int pending_mouse_leave_frame = 0;
 			bool mouse_global_state = false;
-		};
 
-		struct Buffer
-		{
-			Vadon::Render::BufferHandle buffer_handle;
-			int32_t capacity = 0;
-
-			bool is_valid(int32_t new_capacity) const;
+			std::string clipboard_text;
 		};
 
 		bool init_platform();
 		bool init_renderer();
 
-		void update_platform();
-		void process_platform_events(const VadonApp::Platform::PlatformEventList& platform_events);
+		void update_platform_state(const GUIPlatformState& platform_state);
 
-		void update_mouse_data();
-		void update_mouse_cursor();
-		void update_gamepads();
+		void process_platform_events(const GUIPlatformState& platform_state);
 
-		void update_buffers(int32_t vertex_count, int32_t index_count);
+		void update_mouse_data(const GUIPlatformState& platform_state);
+		void update_mouse_cursor(const GUIPlatformState& platform_state);
+		void update_gamepads(const GUIPlatformState& platform_state);
 
 		static const char* get_clipboard_text(void* user_data);
 		static void set_clipboard_text(void* user_data, const char* text);
 
 		PlatformUserData m_platform_data;
-
-		Vadon::Render::PipelineState m_pipeline_state;
-
-		Vadon::Render::ShaderHandle m_vertex_shader;
-		Vadon::Render::ShaderHandle m_pixel_shader;
-		Vadon::Render::VertexLayoutHandle m_vertex_layout;
-
-		Buffer m_vertex_buffer;
-		Buffer m_index_buffer;
-		Vadon::Render::BufferHandle m_constant_buffer;
-
-		Vadon::Render::TextureHandle m_fonts_texture;
-		Vadon::Render::TextureSamplerHandle m_sampler;
-
-		std::unordered_map<size_t, Vadon::Render::SRVHandle> m_texture_lookup;
-		size_t m_texture_counter;
+		GUIPlatformFeedback m_platform_feedback;
 
 		struct Internal;
 		std::unique_ptr<Internal> m_internal;

@@ -1,0 +1,5 @@
+{
+	"vadonOutputRootPath" : "path/to/output",
+	"vadonFastBuildPath" : "path/to/fastbuild",
+	"vadonQtPath" : "path/to/qt"
+}

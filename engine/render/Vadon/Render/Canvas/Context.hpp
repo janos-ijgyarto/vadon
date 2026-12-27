@@ -2,7 +2,11 @@
 #define VADON_RENDER_CANVAS_CONTEXT_HPP
 #include <Vadon/Render/Canvas/Layer.hpp>
 #include <Vadon/Render/Utilities/Rectangle.hpp>
-#include <Vadon/Render/GraphicsAPI/RenderTarget/RenderTarget.hpp>
+
+#include <Vadon/Render/Frame/State.hpp>
+
+#include <Vadon/Render/RHI/Resource/Texture.hpp>
+
 namespace Vadon::Render::Canvas
 {
 	struct Camera
@@ -13,8 +17,8 @@ namespace Vadon::Render::Canvas
 
 	struct Viewport
 	{
-		Vadon::Render::RTVHandle render_target;
-		Vadon::Render::Viewport render_viewport;
+		Vadon::Render::Viewport viewport_params;
+		Vadon::Render::RHI::TextureHandle target;
 	};
 
 	struct RenderContext

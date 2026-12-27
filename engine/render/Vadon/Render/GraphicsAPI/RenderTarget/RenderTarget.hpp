@@ -6,7 +6,7 @@
 namespace Vadon::Render
 {
 	// Maps vertex positions (in clip space) into render target positions (i.e decides where the result of rendering ends up in the actual target)
-	struct Viewport
+	struct LegacyViewport
 	{
 		Vadon::Math::Rectangle dimensions = { { 0, 0 }, { 0, 0 } };
 		Vadon::Math::Vector2 depth_min_max = Vadon::Math::Vector2(0.0f, 1.0f);

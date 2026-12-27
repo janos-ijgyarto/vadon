@@ -32,6 +32,8 @@ namespace Vadon.Demo
         {
             Name = "DemoCommon";
             SourceRootPath = $"{DemoPath}/common";
+
+            SourceFilesExtensions.Add(".hlsl");
         }
 
         public override void ConfigureAll(Configuration conf, Engine.Target target)
@@ -39,8 +41,14 @@ namespace Vadon.Demo
             base.ConfigureAll(conf, target);
 
             conf.ProjectPath += "/common";
+
+            // Add path to generated shaders
+            conf.IncludePrivatePaths.Add(GeneratedShaderFileRoot);
             
             conf.AddPublicDependency<Engine.Render>(target);
+            
+            AddShaderCompileStep(conf, target, $"{SourceRootPath}/VadonDemo/Render/CopyShader.hlsl", Engine.ShaderTarget.Vertex, "vs_main", "VadonDemo::Render::ShaderVS", Engine.ShaderExportType.CPP);
+            AddShaderCompileStep(conf, target, $"{SourceRootPath}/VadonDemo/Render/CopyShader.hlsl", Engine.ShaderTarget.Pixel, "ps_main", "VadonDemo::Render::ShaderPS", Engine.ShaderExportType.CPP);
         }
 
         public override void ConfigureNonReleaseLinking(Configuration conf, Engine.Target target)
@@ -117,8 +125,6 @@ namespace Vadon.Demo
         {
             Name = "DemoGame";
             SourceRootPath = $"{DemoPath}/game";
-
-            SourceFilesExtensions.Add(".hlsl");
         }
 
         public override void ConfigureAll(Configuration conf, Engine.Target target)
@@ -129,16 +135,10 @@ namespace Vadon.Demo
 
             conf.Output = Configuration.OutputType.Exe;
 
-            // Add path to generated shaders
-            conf.IncludePrivatePaths.Add(GeneratedShaderFileRoot);
-
             conf.AddPrivateDependency<Common>(target);
             conf.AddPrivateDependency<Engine.Common>(target);
             conf.AddPrivateDependency<Engine.Core>(target);
             conf.AddPrivateDependency<Application.Application>(target);
-
-            AddShaderCompileStep(conf, target, $"{SourceRootPath}/VadonDemo/Render/CopyShader.hlsl", Engine.ShaderTarget.Vertex, "vs_main", "VadonDemo::Render::ShaderVS", Engine.ShaderExportType.CPP);
-            AddShaderCompileStep(conf, target, $"{SourceRootPath}/VadonDemo/Render/CopyShader.hlsl", Engine.ShaderTarget.Pixel, "ps_main", "VadonDemo::Render::ShaderPS", Engine.ShaderExportType.CPP);
                    
             // Copy the game exe import file
             // FIXME: some way to do this in one step, to ensure that we don't miss it here or in PostResolve?

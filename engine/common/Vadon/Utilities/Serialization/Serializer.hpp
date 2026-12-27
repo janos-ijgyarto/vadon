@@ -151,7 +151,7 @@ namespace Vadon::Utilities
 				{
 					value_ptr = &values[value_index];
 				}
-				const Result current_result = serialize(value_index, *value_ptr);
+				const Result current_result = serialize<T>(value_index, *value_ptr);
 				if (current_result != Result::SUCCESSFUL)
 				{
 					return current_result;

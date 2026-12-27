@@ -29,6 +29,7 @@ namespace
 {
 	struct SimulatorToolchainConfig
 	{
+		QByteArray plugin_path;
 		QByteArray temp_path;
 	};
 
@@ -211,6 +212,9 @@ namespace VadonEditor::Simulator
 				// Plugin will create its interface and return it to us
 				m_plugin_interface = m_entrypoint_func(&m_application.get_simulator());
 			}
+
+			// Successfully loaded, store path in toolchain
+			m_toolchain_config.plugin_path = QFileInfo(editor_plugin_info->path).absolutePath().toUtf8();
 
 			return true;
 		}
@@ -521,6 +525,7 @@ namespace VadonEditor::Simulator
 		::Vadon::Foundation::SimulatorToolchainConfiguration get_toolchain_configuration() const
 		{
 			::Vadon::Foundation::SimulatorToolchainConfiguration toolchain_config;
+			toolchain_config.plugin_path = m_toolchain_config.plugin_path.constData();
 			toolchain_config.temp_path = m_toolchain_config.temp_path.constData();
 
 			return toolchain_config;
