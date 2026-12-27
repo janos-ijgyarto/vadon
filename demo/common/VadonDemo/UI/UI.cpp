@@ -101,6 +101,9 @@ namespace VadonDemo::UI
 			glyph_sprite.texture = text_render_data.font_texture;
 			glyph_sprite.material = m_text_sdf_material;
 
+			// SDF means we should use alpha blend!
+			glyph_sprite.render_state.alpha_blend = true;
+
 			for (Vadon::Render::TextGlyph& current_glyph : text_render_data.glyphs)
 			{
 				glyph_sprite.dimensions = current_glyph.glyph_rect;
@@ -181,7 +184,7 @@ namespace VadonDemo::UI
 		Vadon::Render::TextSystem& text_system = engine_core.get_system<Vadon::Render::TextSystem>();
 
 		Vadon::Render::FontInfo default_font_info;
-		default_font_info.height = 32;
+		default_font_info.size = 48.0f;
 
 		m_default_font = text_system.create_font(default_font_info, std::span(c_default_font, sizeof(c_default_font)));
 		if (m_default_font.is_valid() == false)

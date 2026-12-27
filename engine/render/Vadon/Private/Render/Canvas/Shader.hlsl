@@ -53,9 +53,8 @@ static const uint c_sdf_flags_enabled = 1U << 0U;
 struct SDF
 {
     uint flags;
-    float edge_distance;
-    float edge_width_factor;
-    uint _padding;
+    float pixel_range;
+    uint2 _padding;
 };
 
 struct RootConstants
@@ -339,18 +338,35 @@ PS_INPUT vs_main(uint vertex_index : SV_VertexID)
     return output;
 }
 
+// Based on msdfgen README
+float sdf_median(float r, float g, float b)
+{
+    return max(min(r, g), min(max(r, g), b));
+}
+
+float screen_px_range(PS_INPUT input, Material material)
+{
+    Texture2D sdf_texture = ResourceDescriptorHeap[input.texidx];
+    uint tex_width, tex_height;
+    sdf_texture.GetDimensions(tex_width, tex_height);
+
+    float2 unit_range = float2(material.sdf.pixel_range, material.sdf.pixel_range) / float2(tex_width, tex_height);
+    float2 screen_tex_size = float2(1.0, 1.0) + fwidth(input.uv0);
+    
+    return max(0.5 * dot(unit_range, screen_tex_size), 1.0);
+}
+
 float4 get_sdf_color(PS_INPUT input, Material material)
 {
-    Texture2D texture = ResourceDescriptorHeap[input.texidx];
+    Texture2D sdf_texture = ResourceDescriptorHeap[input.texidx];
     SamplerState default_sampler = SamplerDescriptorHeap[root_constants.default_sampler];
 
-    // FIXME: should we just drop the pixel altogether if the SDF alpha value is too low?;
-    const float distance = texture.Sample(default_sampler, input.uv0).x;
-    const float edge_width = material.sdf.edge_width_factor * fwidth(distance);
+    float3 msd = sdf_texture.Sample(default_sampler, input.uv0).rgb;    
+    float sd = sdf_median(msd.r, msd.g, msd.b);
     
-    const float opacity = smoothstep(material.sdf.edge_distance - edge_width, material.sdf.edge_distance + edge_width, distance);
-    
-    return float4(input.col.xyz, input.col.w * opacity);
+    float screen_px_distance = screen_px_range(input, material) * (sd - 0.5);
+    float opacity = clamp(screen_px_distance + 0.5, 0.0, 1.0);
+    return lerp(float4(0, 0, 0, 0), input.col, opacity);
 }
 
 float4 ps_main(PS_INPUT input) : SV_Target
@@ -380,7 +396,7 @@ float4 ps_main(PS_INPUT input) : SV_Target
     
     // Discard pixel if alpha is under certain value
     // FIXME: should be configurable?
-    if (result.a < 0.001f)
+    if (result.a < 0.01f)
     {
         discard;
     }

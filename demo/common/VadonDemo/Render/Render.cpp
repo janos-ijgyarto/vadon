@@ -290,19 +290,17 @@ namespace VadonDemo::Render
 		}
 
 		Vadon::Render::RHI::RHISystem& rhi_system = engine_core.get_system<Vadon::Render::RHI::RHISystem>();
-		const Vadon::Render::RHI::TextureData* texture_data = rhi_system.load_dds_texture(texture_file_buffer.data(), texture_file_buffer.size());
-		if (texture_data == nullptr)
-		{
-			// TODO: log error?
-			return false;
-		}
 
-		// FIXME: allow using multiple layers/mips?
-		const Vadon::Render::RHI::TextureLayerData layer_data = texture_data->get_layer_data(0, 0);
-		if (layer_data.is_valid() == false)
+		std::unique_ptr<const Vadon::Render::RHI::TextureData> texture_data;
 		{
-			// TODO: log error?
-			return false;
+			const Vadon::Render::RHI::TextureData* texture_data_ptr = rhi_system.load_dds_texture(texture_file_buffer.data(), texture_file_buffer.size());
+			if (texture_data_ptr == nullptr)
+			{
+				// TODO: log error?
+				return false;
+			}
+
+			texture_data.reset(texture_data_ptr);
 		}
 
 		Vadon::Render::RHI::TextureDescription texture_desc = {};
@@ -325,16 +323,33 @@ namespace VadonDemo::Render
 			// TODO: how to select queue?
 			Vadon::Render::RHI::QueueHandle graphics_queue = rhi_device.get_queue(Vadon::Render::RHI::QueueType::GRAPHICS, 0);
 
-			// TODO: create helper function which prepares upload desc from TextureData contents!
-			Vadon::Render::RHI::TextureSubresourceUploadDescription subresource_desc = {};
-			subresource_desc.data = layer_data.data;
-			subresource_desc.slice_count = 1;
-			subresource_desc.row_pitch = layer_data.row_pitch;
-			subresource_desc.slice_pitch = layer_data.slice_pitch;
+			std::vector<Vadon::Render::RHI::TextureSubresourceUploadDescription> subresource_descs;
+			subresource_descs.reserve(texture_desc.layer_count * texture_desc.mip_count);
+			for (uint16_t layer_index = 0; layer_index < texture_desc.layer_count; ++layer_index)
+			{
+				for (uint16_t mip_index = 0; mip_index < texture_desc.mip_count; ++mip_index)
+				{
+					// FIXME: allow using multiple layers/mips?
+					const Vadon::Render::RHI::TextureLayerData layer_data = texture_data->get_layer_data(mip_index, layer_index);
+					if (layer_data.is_valid() == false)
+					{
+						// TODO: log error?
+						return false;
+					}
+
+					Vadon::Render::RHI::TextureSubresourceUploadDescription current_desc = {};
+					current_desc.data = layer_data.data;
+					current_desc.slice_count = 1;
+					current_desc.row_pitch = layer_data.row_pitch;
+					current_desc.slice_pitch = layer_data.slice_pitch;
+
+					subresource_descs.push_back(current_desc);
+				}
+			}
 
 			Vadon::Render::RHI::TextureUploadDescription upload_description = {};
 			upload_description.texture = rhi_texture_handle;
-			upload_description.subresources = { &subresource_desc, 1 };
+			upload_description.subresources = { subresource_descs.data(), subresource_descs.size() };
 			upload_description.after = { Vadon::Render::RHI::AccessFlags::SHADER_RESOURCE, Vadon::Render::RHI::ResourceLayout::SHADER_RESOURCE };
 
 			rhi_device.upload_resource_data(graphics_queue, {}, { &upload_description, 1 });

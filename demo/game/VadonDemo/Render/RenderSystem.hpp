@@ -67,8 +67,6 @@ namespace VadonDemo::Render
 
 		CanvasContextHandle m_canvas_context;
 
-		std::unordered_map<std::string, TextureResource> m_textures;
-
 		friend Core::GameCore;
 	};
 }

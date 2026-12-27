@@ -6,28 +6,20 @@
                 "components|9cQpDtvNQR2TuN32Yr4+ig==": [
                     {
                         "properties|u44mUNyiRwC1OQLF16ALxw==": {
+                            "clicked_key|2WcNM9HkScSx0KL9EPu75g==": ""
+                        },
+                        "type|3gp3e1BaQs62II7kqSg75Q==": "EVG31Gn+TbCHjGuF2HO+1w=="
+                    },
+                    {
+                        "properties|u44mUNyiRwC1OQLF16ALxw==": {
                             "color|aMI2jQ7KQ2ymj+CiqCN7og==": "#ffffffff",
                             "offset|7aRQrjp/QD6Wj8/UrSFolw==": [
-                                0,
+                                10,
                                 0
                             ],
                             "text|pnsO3tdwQCa92AgqN0qwzg==": "Text"
                         },
                         "type|3gp3e1BaQs62II7kqSg75Q==": "Gkn+CSmnTCeNv0pQsX2DJA=="
-                    },
-                    {
-                        "properties|u44mUNyiRwC1OQLF16ALxw==": {
-                            "dimensions|i1qKE36kQ1y6HlpXGit0Cg==": [
-                                100,
-                                60
-                            ],
-                            "enabled|QxH91iL6TZOxZi4He+8JLw==": true,
-                            "position|yasmTpzcQ3ast4tsmstU6Q==": [
-                                0,
-                                0
-                            ]
-                        },
-                        "type|3gp3e1BaQs62II7kqSg75Q==": "6RecQDukQL2v3WCZszTaIA=="
                     },
                     {
                         "properties|u44mUNyiRwC1OQLF16ALxw==": {
@@ -48,9 +40,17 @@
                     },
                     {
                         "properties|u44mUNyiRwC1OQLF16ALxw==": {
-                            "clicked_key|2WcNM9HkScSx0KL9EPu75g==": ""
+                            "dimensions|i1qKE36kQ1y6HlpXGit0Cg==": [
+                                130,
+                                60
+                            ],
+                            "enabled|QxH91iL6TZOxZi4He+8JLw==": true,
+                            "position|yasmTpzcQ3ast4tsmstU6Q==": [
+                                0,
+                                0
+                            ]
                         },
-                        "type|3gp3e1BaQs62II7kqSg75Q==": "EVG31Gn+TbCHjGuF2HO+1w=="
+                        "type|3gp3e1BaQs62II7kqSg75Q==": "6RecQDukQL2v3WCZszTaIA=="
                     }
                 ],
                 "id|w1YNg+p2SOONiuIpi7ZbzQ==": "y28+g4nxRZ2we0wensDVqw==",

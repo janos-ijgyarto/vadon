@@ -15,6 +15,11 @@
       "name": "glm",
       "host": true
     },
+	{
+      "name": "msdfgen",
+      "host": true,
+	  "default-features": false
+    },
     {
       "name": "nlohmann-json",
       "host": true
@@ -46,6 +51,10 @@
     {
       "name": "glm",
       "version": "1.0.3"
+    },
+	{
+      "name": "msdfgen",
+      "version": "1.13.1#0"
     },
     {
       "name": "nlohmann-json",

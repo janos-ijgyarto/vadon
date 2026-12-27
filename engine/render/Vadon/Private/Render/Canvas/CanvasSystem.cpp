@@ -72,18 +72,16 @@ namespace Vadon::Private::Render::Canvas
 			struct alignas(16) SDF
 			{
 				uint32_t flags = 0;
-				float edge_distance = 0.1f;
-				float edge_width_factor = 0.7f;
-				uint32_t _padding = 0;
+				float pixel_range = 0.0f;
+				uint32_t _padding[2];
 			};
 
 			SDF sdf;
 
 			void initialize(const MaterialData& material)
 			{
-				sdf.edge_distance = material.sdf.edge_distance;
-				sdf.edge_width_factor = material.sdf.edge_width_factor;
 				sdf.flags = Vadon::Utilities::to_integral(material.sdf.flags);
+				sdf.pixel_range = 4.0f; // TODO: make this tunable?
 
 				// TODO: other data?
 			}

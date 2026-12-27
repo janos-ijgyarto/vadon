@@ -6,11 +6,11 @@ namespace Vadon::Render
 {
 	struct FontInfo
 	{
-		// FIXME: select the range of characters to load?
 		std::string name;
 		int32_t face_index = 0;
-		int32_t width = 0;
-		int32_t height = 0;
+		float size = 32.0f; // i.e target pixel size
+		// TODO: pixel range (SDF)
+		// TODO2: range of characters to load? (defaulting to drawable ASCII chars)
 	};
 
 	VADON_DECLARE_TYPED_POOL_HANDLE(Font, FontHandle);

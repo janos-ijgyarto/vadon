@@ -15,8 +15,6 @@ namespace Vadon::Private::Render
 	class TextSystem : public Vadon::Render::TextSystem
 	{
 	public:
-		static constexpr size_t c_font_character_count = 128; // FIXME: make this user-configurable?
-
 		FontHandle create_font(const FontInfo& font_info, std::span<const unsigned char> font_data_buffer) override;
 		TextRenderData create_text_render_data(std::string_view text, const TextRenderInfo& render_info) const override;
 	protected:
@@ -27,22 +25,26 @@ namespace Vadon::Private::Render
 
 			int32_t advance = 0;
 			Vector2i draw_offset;
+
+			bool has_valid_draw_data() const
+			{
+				return (glyph_size.x > 0) && (glyph_size.y > 0);
+			}
 		};
 
 		struct FontData
 		{
 			FontInfo font_info;
 
-			int32_t line_spacing = 0;
-			int32_t scaled_line_spacing = 0;
+			float line_height = 0.0f;
+			float ascender = 0.0f;
 
-			std::array<size_t, c_font_character_count> character_glyph_map;
-			std::vector<FontGlyph> glyphs;
+			std::unordered_map<FT_ULong, FontGlyph> character_glyph_map;
 			int32_t texture_dimension = 0;
 
 			Vadon::Render::RHI::TextureHandle texture_handle;
 
-			void create_font_atlas();
+			bool create_font_atlas();
 			std::vector<size_t> calculate_line_wrap_offsets(std::string_view text, const TextRenderInfo& render_info) const;
 		};
 

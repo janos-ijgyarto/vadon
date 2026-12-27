@@ -30,8 +30,8 @@ VS_OUTPUT vs_main(uint vertex_id : SV_VertexID)
 
 float4 ps_main(PS_INPUT input) : SV_Target
 {
-    Texture2D texture = ResourceDescriptorHeap[root_constants.texture_index];
-    SamplerState sampler = SamplerDescriptorHeap[root_constants.sampler_index];
+    Texture2D source_texture = ResourceDescriptorHeap[root_constants.texture_index];
+    SamplerState source_sampler = SamplerDescriptorHeap[root_constants.sampler_index];
 
-    return texture.Sample(sampler, input.uv);
+    return source_texture.Sample(source_sampler, input.uv);
 }

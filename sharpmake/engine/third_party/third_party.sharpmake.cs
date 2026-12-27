@@ -190,7 +190,39 @@ namespace Vadon.Engine.ThirdParty
             conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/lib";
         }
     }
-    
+
+    [Sharpmake.Export]
+    public class MSDFGen : InstalledProject
+    {
+        public MSDFGen()
+        {
+            Name = "msdfgen";
+        }
+
+        public override void ConfigureAll(Configuration conf, Target target)
+        {
+            conf.Output = Configuration.OutputType.Dll;
+
+            conf.TargetFileName = "msdfgen-core";
+        }
+
+        public override void ConfigureDebug(Configuration conf, Target target)
+        {
+            base.ConfigureDebug(conf, target);
+
+            conf.TargetPath = $"{EngineInstallPath}/x64-windows/debug/bin";
+            conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/debug/lib";
+        }
+
+        public override void ConfigureNonDebug(Configuration conf, Target target)
+        {
+            base.ConfigureNonDebug(conf, target);
+
+            conf.TargetPath = $"{EngineInstallPath}/x64-windows/bin";
+            conf.TargetLibraryPath = $"{EngineInstallPath}/x64-windows/lib";
+        }
+    }
+
     [Sharpmake.Export]
     public class NlohmannJson : InstalledProject
     {
